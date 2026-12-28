@@ -1,0 +1,13 @@
+[
+  {
+    "name": "memo_add", "label": "메모 저장", "description": "짧은 메모를 저장한다",
+    "keywords": ["메모해", "메모추가", "메모남겨"], "example": "메모해 줘 내일 10시 회의", "risk": "write",
+    "command": ["{python}", "notes.py", "add", "{text}"],
+    "args": [{"name": "text", "description": "내용", "pattern": "[^\\r\\n]{1,200}", "extract": "메모\\s*(?:해|추가|남겨)\\s*(?:줘|해\\s*줘)?\\s*(.+)"}]
+  },
+  {
+    "name": "memo_read", "label": "메모 읽기", "description": "최근 메모를 읽는다",
+    "keywords": ["메모읽어", "메모보여", "메모알려"], "example": "메모 읽어 줘", "risk": "read",
+    "command": ["{python}", "notes.py", "read"]
+  }
+]

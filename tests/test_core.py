@@ -1,0 +1,200 @@
+# -*- coding: utf-8 -*-
+"""실행: python tests/test_core.py (추가 설치 없음)"""
+import http.server
+import importlib.machinery
+import importlib.util
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import wave
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TMP = Path(tempfile.mkdtemp())
+os.environ["JARVIS_OUTPUT"] = str(TMP)
+sys.path.insert(0, str(ROOT))
+loader = importlib.machinery.SourceFileLoader("core", str(ROOT / "core.py"))
+spec = importlib.util.spec_from_loader("core", loader)
+j = importlib.util.module_from_spec(spec)
+loader.exec_module(j)
+sys.addaudithook(j.only_local)
+DEMO = json.loads((ROOT / "tests" / "tools.json").read_text(encoding="utf-8"))
+for tool in DEMO:
+    tool["cwd"] = "tests"
+j_load = lambda: {t["name"]: t for t in DEMO}
+
+
+def make(**settings):
+    seen = []
+    core = j.Core({**j.DEFAULTS, **settings}, j_load(), lambda k, d: seen.append((k, d)), TMP / "log.jsonl")
+    return core, seen
+
+
+def wait(seen, kind, sec=8):
+    end = time.time() + sec
+    while time.time() < end:
+        for k, d in list(seen):
+            if k == kind:
+                return d
+        time.sleep(0.02)
+    raise AssertionError(f"{kind} 없음: {seen}")
+
+
+def finished(core):
+    assert core.busy.acquire(timeout=8)
+    core.busy.release()
+
+
+class Test(unittest.TestCase):
+    def test_external_network_is_blocked(self):
+        with self.assertRaises(PermissionError):
+            socket.create_connection(("example.com", 443), 2)
+        with self.assertRaises(PermissionError):
+            socket.socket().connect(("8.8.8.8", 53))
+        with self.assertRaises(ValueError):
+            make(llm_url="https://api.openai.com/v1")
+
+    def test_read_runs_without_confirm(self):
+        core, seen = make()
+        core.submit(core.ask, "11월 판매 현황 알려줘")
+        self.assertIn("11월", wait(seen, "answer"))
+        self.assertNotIn("confirm", [k for k, _ in seen])
+
+    def test_write_needs_confirm(self):
+        core, seen = make()
+        core.submit(core.ask, "메모 RH 회의")
+        cid = wait(seen, "confirm")[0]
+        core.answer_confirm(cid + 1, True)
+        time.sleep(0.2)
+        self.assertFalse((TMP / "memo.txt").exists())
+        core.answer_confirm(cid, True)
+        finished(core)
+        self.assertIn("RH 회의", (TMP / "memo.txt").read_text(encoding="utf-8"))
+        (TMP / "memo.txt").unlink()
+
+    def test_cancel_and_stop(self):
+        for act in (lambda c, i: c.answer_confirm(i, False), lambda c, i: c.stop()):
+            core, seen = make()
+            core.submit(core.ask, "메모 취소할 내용")
+            act(core, wait(seen, "confirm")[0])
+            finished(core)
+            self.assertFalse((TMP / "memo.txt").exists())
+
+    def test_stop_kills_program(self):
+        core, seen = make()
+        core.tools = {"slow": {"name": "slow", "label": "느린 작업", "description": "", "keywords": ["느린"], "risk": "read",
+                               "command": ["{python}", "-c", "import time; time.sleep(30)"]}}
+        t0 = time.time()
+        core.submit(core.ask, "느린 작업")
+        while core.proc is None:
+            time.sleep(0.02)
+        core.stop()
+        finished(core)
+        self.assertLess(time.time() - t0, 5)
+
+    def fake_agent(self, *answers):
+        """진짜 AI 대신 정해진 답을 돌려주는 명령"""
+        calls, answers = [], list(answers)
+
+        def command(kind, write):
+            calls.append(write)
+            return [sys.executable, "-c", "import sys; sys.stdin.buffer.read(); sys.stdout.buffer.write(" + repr(answers.pop(0).encode()) + ")"]
+        old, j.brain.command = j.brain.command, command
+        self.addCleanup(setattr, j.brain, "command", old)
+        return calls
+
+    def test_agent_answers_without_confirm(self):
+        calls = self.fake_agent("**회의**는 [열 시](x)입니다.")
+        core, seen = make(agent="codex")
+        core.submit(core.ask, "회의 언제야")
+        self.assertEqual(wait(seen, "answer"), "회의는 열 시입니다.")
+        self.assertEqual(calls, [False])
+
+    def test_agent_writes_only_after_confirm(self):
+        for ok in (False, True):
+            calls = self.fake_agent("작업요청: 표 만들기\nresult.csv 를 만든다", "만들었습니다.")
+            core, seen = make(agent="codex")
+            core.submit(core.ask, "표 만들어 줘")
+            cid, _, detail = wait(seen, "confirm")
+            self.assertEqual(calls, [False])                       # 승인 전에는 읽기 전용으로만 실행
+            self.assertIn("workspace", detail)
+            core.answer_confirm(cid, ok)
+            finished(core)
+            self.assertEqual(calls, [False, True] if ok else [False])
+
+    def test_agent_command_line(self):
+        old, j.brain.find = j.brain.find, lambda kind: kind
+        self.addCleanup(setattr, j.brain, "find", old)
+        for kind in ("codex", "claude"):
+            read, write = " ".join(j.brain.command(kind, False)), " ".join(j.brain.command(kind, True))
+            for c in (read, write):
+                self.assertNotRegex(c, "dangerous|full-access|bypass|--trust")
+            self.assertNotRegex(read, "workspace-write|Edit|Write|acceptEdits")
+
+    def test_folder_plan_backup(self):
+        root = TMP / "root"
+        for n in ("설계 프로그램", "SalesBoard", "API_Key", "x"):
+            (root / n).mkdir(parents=True)
+        (root / "SalesBoard" / "a.txt").write_text("1")
+        pick = lambda t: j.brain.choose_folder(t, str(root), Path("기본")).name
+        self.assertEqual([pick("설계프로그램 오류 봐 줘"), pick("salesboard 요약"), pick("오늘 뭐 해"), pick("API_Key 폴더 읽어 줘")], ["설계 프로그램", "SalesBoard", "기본", "기본"])
+        self.assertEqual(j.brain.split_plan("작업요청: 가\n나"), ("가", "나"))
+        self.assertIsNone(j.brain.split_plan("그 작업요청: 가"))
+        self.assertTrue(j.brain.backup(root / "SalesBoard", TMP / "b").exists())
+
+    def test_memo_tools(self):
+        real = j.load_tools()
+        core, seen = make()
+        core.tools = real
+        core.submit(core.ask, "메모해 줘 내일 열 시 회의")
+        core.answer_confirm(wait(seen, "confirm")[0], True)
+        finished(core)
+        self.assertIn("내일 열 시 회의", (TMP / "memo.txt").read_text(encoding="utf-8"))
+        (TMP / "memo.txt").unlink()
+
+    def test_bad_argument(self):
+        with self.assertRaises(ValueError):
+            j.build(j_load()["sales_summary"], {"month": "12 & del *"})
+
+    def test_microphone_check(self):
+        for value, text in ((0, "거의 들어오지"), (9000, "마이크는 정상")):
+            path = TMP / "a.wav"
+            with wave.open(str(path), "wb") as w:
+                w.setparams((1, 2, 16000, 0, "NONE", ""))
+                w.writeframes(value.to_bytes(2, "little") * 16000)
+            core, seen = make()
+            core.submit(core.listen, path)
+            self.assertIn(text, wait(seen, "answer"))
+            finished(core)
+            self.assertFalse(path.exists())
+
+    def test_local_ai_calls_tool(self):
+        class Fake(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                last = body["messages"][-1]
+                msg = {"content": "정리: " + last["content"]} if last["role"] == "tool" else {"tool_calls": [
+                    {"id": "1", "type": "function", "function": {"name": "sales_summary", "arguments": '{"month":"10"}'}}]}
+                data = json.dumps({"choices": [{"message": msg}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        core, seen = make(llm_url=f"http://127.0.0.1:{server.server_port}/v1", llm_model="m")
+        core.submit(core.ask, "지난 실적 어때")
+        self.assertIn("10월", wait(seen, "answer"))
+        server.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

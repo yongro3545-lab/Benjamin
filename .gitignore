@@ -1,0 +1,8 @@
+settings.json
+jarvis_log.jsonl
+output/
+models/
+.venv/
+__pycache__/
+backups/
+workspace/

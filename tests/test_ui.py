@@ -1,0 +1,282 @@
+# -*- coding: utf-8 -*-
+"""실행: python tests/test_ui.py (화면을 띄우지 않고 동작만 확인)"""
+import importlib.machinery
+import importlib.util
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+TMP = Path(tempfile.mkdtemp())
+os.environ["JARVIS_OUTPUT"] = str(TMP / "out")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import core
+loader = importlib.machinery.SourceFileLoader("holo", str(ROOT / "jarvis.pyw"))
+holo = importlib.util.module_from_spec(importlib.util.spec_from_loader("holo", loader))
+loader.exec_module(holo)
+from PySide6.QtCore import QPoint, QRect
+from PySide6.QtGui import QCursor
+app = holo.QApplication([])
+import json
+TOOLS = {t["name"]: {**t, "cwd": "tests"} for t in json.loads((ROOT / "tests" / "tools.json").read_text(encoding="utf-8"))}
+DESK = TMP / "desk"
+DESK.mkdir()
+for n in ("판매실적.xlsx", "회의록.docx", "위험.exe", "~$임시.docx", *(f"문서{i}.pdf" for i in range(6))):
+    (DESK / n).touch()
+(DESK / "업무보고").mkdir()
+
+
+class Test(unittest.TestCase):
+    def setUp(self):
+        self.w = holo.Hologram({**core.DEFAULTS, "speak": False, "file_folder": str(DESK), "wake": False, "hide_after": 0}, TOOLS)
+        self.w.core.log_file = TMP / "log.jsonl"
+        self.w.show()
+        self.w.move(0, 0)
+        self.run_for(.1)
+
+    def tearDown(self):
+        self.w.timer.stop()
+        self.w.shutdown()
+        self.w.close()
+
+    def run_for(self, sec):
+        end = time.time() + sec
+        while time.time() < end:
+            app.processEvents()
+            time.sleep(.005)
+
+    def until(self, check, sec=6):
+        end = time.time() + sec
+        while not check():
+            self.assertLess(time.time(), end, self.w.scene.title)
+            self.run_for(.02)
+
+    def test_read_task(self):
+        self.w.command("11월 판매 현황")
+        self.until(lambda: self.w.scene.state == "done")
+        self.assertIn("11월", "".join(self.w.scene.lines))
+        self.assertTrue(self.w.ghost)
+
+    def test_gold_only_at_special_moments(self):
+        s = self.w.scene
+        self.assertEqual(s.gold, 0)
+        self.w.command("11월 판매 현황")
+        self.until(lambda: s.gold > .95)
+        self.until(lambda: s.gold == 0, 8)
+        self.w.command("없는 업무")
+        self.until(lambda: s.state == "done")
+        self.run_for(.5)
+        self.assertEqual(s.gold, 0)
+
+    def test_answer_appears_while_speaking(self):
+        s = self.w.scene
+        self.w.say("가" * 40)
+        self.run_for(.6)
+        self.assertTrue(s.speaking)
+        self.assertLess(s.read, 12)
+        s.read = 100
+        self.until(lambda: not s.speaking)
+
+    def test_motion_has_no_jumps(self):
+        """상태가 바뀌어도 회전과 표면 물결이 한 프레임에 크게 움직이지 않는다"""
+        import numpy as np
+        s, last, worst = holo.Scene(), None, 0
+        for i in range(1200):
+            if i % 45 == 0:
+                s.state = ("idle", "thinking", "confirm", "listening", "acting", "done")[i // 45 % 6]
+                s.speaking = i // 45 % 4 == 0
+            s.step(1 / 40)
+            now = np.stack(s.project()[3:])
+            if last is not None:
+                worst = max(worst, float(np.abs(now - last).max()))
+            last = now
+        self.assertLess(worst, 2.0, f"한 프레임 최대 {worst:.2f}px")
+
+    def test_confirm_opens_controls(self):
+        self.w.command("메모 RH 회의")
+        self.until(lambda: self.w.confirm)
+        self.assertFalse(self.w.ghost)
+        self.assertTrue(self.w.yes.isVisible())
+        self.assertFalse((TMP / "out" / "memo.txt").exists())
+        self.w.no.click()
+        self.until(lambda: self.w.scene.state == "done")
+        self.assertFalse((TMP / "out" / "memo.txt").exists())
+
+    def aim_at(self, i):
+        c, k = self.w.scene.hits[i][0].center(), self.w.width() / 800
+        QCursor.setPos(self.w.pos() + QPoint(round((c.x() + 400) * k), round((c.y() + 400) * k)))
+        self.w.last_set = QCursor.pos()
+
+    def files(self):
+        opened = []
+        self.w.open_path = opened.append
+        self.w.command("바탕화면 파일 보여줘")
+        self.until(lambda: self.w.scene.show_files > .95 and len(self.w.scene.hits) == 8)      # 닫기, 다음, 타일 6개
+        return opened
+
+    def test_file_window(self):
+        opened, s = self.files(), self.w.scene
+        self.assertEqual(len(s.files), 9)                          # exe 와 임시 파일은 제외
+        self.assertEqual(s.files[0].name, "업무보고")              # 폴더 먼저
+        self.assertFalse(self.w.ghost)
+        rects = [r for r, a, _ in s.hits]
+        self.assertFalse(any(a.intersects(b) for i, a in enumerate(rects) for b in rects[i + 1:]))
+        self.aim_at(2)
+        self.w.hand_click(False)
+        self.assertEqual(opened, [])
+        self.w.hand_click(True)
+        self.assertEqual([f.name for f in opened], ["업무보고"])
+        self.w.press(1)
+        self.assertEqual(s.page, 1)
+        self.w.close_files()
+        self.assertTrue(self.w.ghost)
+
+    def test_pointing_and_waiting_opens(self):
+        opened, w = self.files(), self.w
+        self.aim_at(2)
+        w.on_hand([], [], True)
+        t = time.monotonic()
+        while time.monotonic() - t < 1.6:                          # 가리키지 않으면 열리지 않는다
+            w.on_hand([], [], True)
+            self.run_for(.03)
+        self.assertEqual(opened, [])
+        t = time.monotonic()
+        while time.monotonic() - t < 3.2:                          # 가리키면 한 번만 열린다
+            w.on_hand([("point",)], [], True)
+            self.run_for(.03)
+        self.assertEqual([f.name for f in opened], ["업무보고"])
+
+    def test_pointing_at_real_desktop_icon(self):
+        w, opened = self.w, []
+        w.open_desktop = opened.append
+        w.move(400, 0)
+        QCursor.setPos(60, 60)
+        w.last_set = QCursor.pos()
+        w.finder = type("F", (), {"found": ("업무보고", QRect(20, 20, 80, 90)), "running": True})()
+        t = time.monotonic()
+        while time.monotonic() - t < 1.5:
+            w.on_hand([("point",)], [], True)
+            self.run_for(.03)
+            if not opened:
+                self.assertTrue(w.marker.isVisible())
+        self.assertEqual(opened, ["업무보고"])
+
+    def test_open_folder_by_name(self):
+        opened = []
+        self.w.open_path = opened.append
+        self.w.command("업무 보고 폴더 열어줘")
+        self.assertEqual([f.name for f in opened], ["업무보고"])
+        self.w.command("문서 파일 열어줘")                         # 여러 개면 고르게 한다
+        self.assertEqual((len(opened), len(self.w.scene.files)), (1, 6))
+
+    def fake_ear(self):
+        self.w.ear = type("E", (), {"engine": 1, "running": True, "mute_until": 0.0, "listen_until": 0.0})()
+
+    def test_sleep_and_called(self):
+        w = self.w
+        self.fake_ear()
+        w.command("숨어")
+        self.assertFalse(w.isVisible())
+        self.run_for(.2)
+        w.on_ear("command", "11월 판매 현황", None)                 # 부르지 않았으면 무시한다
+        self.assertEqual(w.scene.state, "idle")
+        w.on_ear("called", "", None)
+        self.assertTrue(w.isVisible() and w.ghost)
+        self.assertEqual((w.scene.state, w.scene.boot < .5), ("listening", True))
+        self.until(lambda: w.ear.listen_until > 0)
+        w.on_ear("command", "11월 판매 현황 알려줘", None)
+        self.until(lambda: w.scene.state == "done")
+        self.assertIn("11월", "".join(w.scene.lines))
+
+    def test_called_with_command_in_one_breath(self):
+        self.fake_ear()
+        wav = TMP / "x.wav"
+        wav.write_bytes(b"x")
+        self.w.on_ear("called", "10월 판매 현황 알려줘", str(wav))
+        self.until(lambda: self.w.scene.state == "done")
+        self.assertIn("10월", "".join(self.w.scene.lines))
+        self.assertFalse(wav.exists())                             # 녹음은 남기지 않는다
+
+    def test_called_never_approves(self):
+        self.fake_ear()
+        self.w.command("메모 음성 승인 금지")
+        self.until(lambda: self.w.confirm)
+        self.w.on_ear("called", "승인", None)
+        self.run_for(.2)
+        self.assertTrue(self.w.confirm)
+        self.w.no.click()
+        self.until(lambda: not self.w.confirm)
+
+    def test_hides_when_nothing_to_do(self):
+        w = self.w
+        w.s["hide_after"] = .5
+        w.quiet_since = time.monotonic()
+        w.say("말하는 동안에는 사라지지 않습니다")
+        self.run_for(1.2)
+        self.assertTrue(w.isVisible())
+        w.scene.read = 999
+        self.until(lambda: not w.isVisible(), 5)
+        self.assertFalse(w.scene.want_status or w.scene.speaking)
+
+    def test_panels_are_hidden_by_default(self):
+        self.assertFalse(self.w.scene.want_status or self.w.scene.camera)
+        self.w.command("컴퓨터 상태 알려줘")
+        self.assertTrue(self.w.scene.want_status)
+
+    def test_mesh_is_closed(self):
+        """모든 점이 이웃과 이어지고 구멍이 없는지 (오일러 공식 V-E+F=2)"""
+        import numpy as np
+        for n in (3, 6):
+            v, e = holo.geodesic(n)
+            degree = np.bincount(e.ravel(), minlength=len(v))
+            self.assertEqual((degree.min(), degree.max()), (5, 6))
+            self.assertEqual(len(v) - len(e) + 20 * n * n, 2)
+        s = holo.Scene()
+        self.assertEqual(len(set(s.spokes)), len(s.core_pts))      # 핵의 점마다 바깥 점 하나
+        self.assertGreater(float((s.core_pts * s.pts[s.spokes]).sum(1).min()), .999)
+
+    def test_hand_grab_moves_and_real_mouse_wins(self):
+        w = self.w
+        w.scene.camera = True
+        g = app.primaryScreen().geometry()
+        c = w.geometry().center()
+        at = lambda dx: ("move", (c.x() + dx - g.x()) / (g.width() - 1), (c.y() - g.y()) / (g.height() - 1))
+        w.on_hand([("arm",), at(0)], [], True)
+        w.on_hand([("grab",)], [], True)
+        before = w.x()
+        w.on_hand([at(20)], [], True)
+        self.assertAlmostEqual(w.x() - before, 20, delta=2)
+        QCursor.setPos(5, 5)
+        w.on_hand([at(40)], [], True)
+        self.assertGreater(w.pause_until, time.monotonic())
+        self.assertIsNone(w.grab)
+        self.assertEqual(QCursor.pos(), QPoint(5, 5))
+
+    def test_camera_can_be_forbidden(self):
+        self.w.s["camera_allowed"] = False
+        self.w.command("카메라 켜줘")
+        self.assertIsNone(self.w.camera)
+
+    def test_camera_failure_is_explained(self):
+        base, holo.BASE = holo.BASE, TMP                           # 모델이 없는 폴더: 실제 카메라는 켜지 않는다
+        self.addCleanup(setattr, holo, "BASE", base)
+        self.w.command("카메라 켜줘")
+        self.until(lambda: self.w.scene.state == "error")
+        self.assertIsNone(self.w.camera)
+        self.assertTrue("".join(self.w.scene.lines))
+
+    def test_fades_when_mouse_is_near(self):
+        QCursor.setPos(self.w.geometry().center())
+        self.run_for(.7)
+        self.assertLess(self.w.fade, .3)
+        QCursor.setPos(self.w.geometry().bottomRight() + QPoint(5, 5))
+        self.run_for(.8)
+        self.assertGreater(self.w.fade, .9)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
