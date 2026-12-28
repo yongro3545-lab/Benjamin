@@ -176,6 +176,16 @@ class Test(unittest.TestCase):
     def fake_ear(self):
         self.w.ear = type("E", (), {"engine": 1, "running": True, "mute_until": 0.0, "listen_until": 0.0})()
 
+    def test_close_words(self):
+        import re
+        src = (ROOT / "jarvis.pyw").read_text(encoding="utf-8")
+        close, stop = (re.compile(re.search(n + r' = re.compile\(r"(.+)"\)', src)[1]) for n in ("CLOSE", "STOP"))
+        for t in ("숨어", "이제닫아줘", "닫아", "사라져", "이제됐어요", "들어가", "그만쉬어", "고마워"):
+            self.assertTrue(close.fullmatch(t), t)
+        for t in ("파일닫아", "보고서닫기버튼고쳐줘", "멈춰", "그만"):
+            self.assertFalse(close.fullmatch(t), t)
+        self.assertTrue(stop.fullmatch("멈춰줘") and stop.fullmatch("그만"))
+
     def test_sleep_and_called(self):
         w = self.w
         self.fake_ear()

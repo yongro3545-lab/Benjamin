@@ -350,20 +350,29 @@ class Core:
         return "단계가 너무 많아 멈췄습니다. 지시를 나눠서 말씀해 주세요."
 
     # ── 음성 (선택) ──
-    def listen(self, path):
+    def listen(self, path, rough=""):
+        """정밀 모델로 받아쓴다. 그 모델이 실패하면 먼저 들은 글자(rough)로 처리한다"""
         try:
             level = peak(path)
             if level < 0.01:
                 raise ValueError("소리가 거의 들어오지 않았습니다. Windows 소리 설정의 입력 장치와 마이크 권한을 확인해 주세요.")
             folder = self.s["stt_model_dir"]
             if not folder:
-                return f"마이크는 정상입니다 (소리 크기 {level:.0%}). 음성 지시를 쓰려면 setup_voice.bat 을 실행해 주세요."
+                return f"마이크는 정상입니다 (소리 크기 {level:.0%}). 음성 지시를 쓰려면 설치 대시보드 7단계를 설치해 주세요."
             self.emit("state", ("thinking", "받아쓰는 중"))
-            text = self.transcribe(path)
+            try:
+                text = self.transcribe(path)
+            except Exception as e:
+                if not rough:
+                    raise
+                self.log("dictation", error=repr(e))
+                text = rough
         finally:
             Path(path).unlink(missing_ok=True)
         if self.stopped:
             return ""
+        if not text:
+            text = rough
         if not text:
             raise ValueError("말소리를 인식하지 못했습니다. 다시 말씀해 주세요.")
         self.emit("heard", text)
@@ -391,9 +400,18 @@ class Core:
     def transcribe(self, path):
         self.load_whisper()
         words = [k for t in self.tools.values() for k in t.get("keywords", [])] + self.s["terms"]
-        segments, _ = self.whisper.transcribe(str(path), language="ko", vad_filter=True, beam_size=1,
+        segments, _ = self.whisper.transcribe(samples(path), language="ko", vad_filter=True, beam_size=1,
                                               initial_prompt="업무 지시: " + ", ".join(words))
         return " ".join(s.text.strip() for s in segments).strip()
+
+
+def samples(path, rate=16000):
+    """녹음 파일을 직접 읽는다. 외부 해독 부품(av)의 버전 차이로 실패하지 않게 한다"""
+    import numpy as np
+    with wave.open(str(path)) as w:
+        x = np.frombuffer(w.readframes(w.getnframes()), "<i2").reshape(-1, w.getnchannels()).mean(axis=1).astype(np.float32) / 32768
+        have = w.getframerate()
+    return x if have == rate else np.interp(np.arange(0, len(x), have / rate), np.arange(len(x)), x).astype(np.float32)
 
 
 def peak(path):

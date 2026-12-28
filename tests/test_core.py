@@ -175,6 +175,17 @@ class Test(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "다시 말씀"):
                 core.ask("질문")
 
+    def test_dictation_failure_uses_first_text(self):
+        p = TMP / "v.wav"
+        with wave.open(str(p), "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(48000)
+            w.writeframes(j.array.array("h", [9000, -9000] * 24000).tobytes())
+        self.assertAlmostEqual(len(j.samples(p)), 16000, delta=2)
+        core, seen = make(stt_model_dir="x")
+        core.transcribe = lambda path: 1 / 0
+        core.listen(p, "안녕")
+        self.assertEqual(wait(seen, "heard"), "안녕")
+
     def test_reset_time(self):
         now = j.dt.datetime(2026, 12, 29, 14, 0)
         at = lambda t: f"{j.brain.trouble('codex', t, now).until:%d %H:%M}"

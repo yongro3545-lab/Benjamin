@@ -8,6 +8,7 @@ Ctrl+Alt+H  숨기기/보이기          Ctrl+Alt+Space  말로 지시하기
 import ctypes
 import math
 import os
+import re
 import queue
 import sys
 import threading
@@ -729,6 +730,11 @@ class Hotkeys(QAbstractNativeEventFilter):
         return False, 0
 
 
+# 말로 닫기, 멈추기 (띄어쓰기를 뺀 말 전체가 맞을 때만)
+CLOSE = re.compile(r"(이제|그만)?(숨어|숨겨|숨기기|들어가|닫아|닫기|닫어|사라져|잘가|대기해?|쉬어|됐어|종료해?|꺼져|고마워)(줘|주세요|요|도돼)?")
+STOP = re.compile(r"(이제)?(그만해?|조용히해?|멈춰|중지해?|취소해?|스톱)(줘|주세요|요)?")
+
+
 class Hologram(QWidget):
     def __init__(self, settings, tools):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -883,9 +889,9 @@ class Hologram(QWidget):
         t = text.replace(" ", "")
         if "카메라" in t and any(k in t for k in ("켜", "꺼", "끄")):
             self.set_camera("켜" in t)
-        elif t in ("숨어", "숨겨", "숨기기", "들어가", "잘가", "대기해", "그만쉬어"):
+        elif CLOSE.fullmatch(t):
             self.sleep()
-        elif t in ("그만", "조용히", "조용히해", "멈춰"):
+        elif STOP.fullmatch(t):
             if self.voice:
                 self.voice.stop()
             self.scene.speaking = False
@@ -994,6 +1000,8 @@ class Hologram(QWidget):
         self.appear()
         if self.confirm or self.core.busy.locked():
             self.drop(wav)
+            if STOP.fullmatch(rest.replace(" ", "")):          # 일하는 중에도 말로 멈출 수 있다
+                self.local("멈춰")
             return
         self.scene.celebrate()
         if rest:
@@ -1025,7 +1033,7 @@ class Hologram(QWidget):
             self.drop(wav)
         elif not known and wav and self.s["stt_model_dir"]:
             self.scene.set_state("thinking", "다시 확인하고 있습니다")
-            if not self.core.submit(self.core.listen, wav):
+            if not self.core.submit(self.core.listen, wav, text):
                 self.drop(wav)
         else:
             self.drop(wav)
