@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Codex 또는 Claude Code 를 자비스의 두뇌로 연결한다.
+"""Claude Code, Codex, GitHub Copilot 을 자비스의 두뇌로 연결한다. 한도가 차면 다른 AI 가 이어받는다.
 
 1) 먼저 '읽기 전용'으로 묻는다. 파일을 바꿔야 하는 일이면 AI 는 작업 계획만 돌려준다.
 2) 사용자가 화면에서 승인하면 백업을 만든 뒤, 정해진 폴더 안에서만 쓰기를 허용해 다시 맡긴다.
 """
+import datetime as dt
 import os
 import re
 import shutil
@@ -14,7 +15,8 @@ import zipfile
 from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
-NAMES = {"codex": "Codex", "claude": "Claude Code"}
+NAMES = {"claude": "Claude Code", "codex": "Codex", "copilot": "GitHub Copilot"}      # 자동일 때 앞에서부터 쓴다
+MODES = {"auto": "자동 · Claude 먼저, 한도가 차면 Codex", "turn": "번갈아 쓰기"}
 SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", "models", "backups"}
 PRIVATE = re.compile(r"key|secret|password|token|비밀|인증", re.I)      # 이런 이름의 폴더는 AI 에게 맡기지 않는다
 BACKUP_LIMIT = 100_000_000
@@ -48,6 +50,44 @@ def find(kind):
     return path
 
 
+class Down(Exception):
+    """지금은 이 AI 를 쓸 수 없음. until 까지 쉬고 다른 AI 에게 넘긴다"""
+
+    def __init__(self, reason, until):
+        super().__init__(reason)
+        self.until = until
+
+
+def trouble(kind, output, now=None):
+    """실패한 출력에서 까닭과 다시 쓸 수 있는 시각을 읽는다"""
+    now, low = now or dt.datetime.now(), output.lower()
+    later = lambda m: now + dt.timedelta(minutes=m)
+    if re.search(r"usage limit|hit your[\w\s-]{0,20} limit|limit reached|rate.?limit|quota|credit balance|out of (?:ai )?credits|too many requests|budget|\b429\b", low):
+        until = later(30)
+        if m := re.search(r"\b(?:in|after)\s+(?:(\d+)\s*(?:h|hours?)\b)?\s*(?:(\d+)\s*(?:m|min|minutes?)\b)?", low[max(0, low.find("again")):]):
+            if m[1] or m[2]:
+                until = later(int(m[1] or 0) * 60 + int(m[2] or 0) + 1)
+        if m := re.search(r"(?:resets?|again)\b[^\n]{0,30}?\b(\d{1,2})(?::(\d\d))?\s*(am|pm)\b", low):
+            at = now.replace(hour=int(m[1]) % 12 + 12 * (m[3] == "pm"), minute=int(m[2] or 0), second=0, microsecond=0)
+            until = at if at > now else at + dt.timedelta(days=1)
+        return Down(f"{NAMES[kind]} 사용 한도가 찼습니다", until)
+    if any(k in low for k in ("not logged in", "please run /login", "login", "401", "unauthorized", "no authentication", "authenticate")):
+        return Down(f"{NAMES[kind]} 로그인이 필요합니다", later(10))
+    return Down(f"{NAMES[kind]}가 답하지 못했습니다", later(3))
+
+
+def line_up(mode, resting, last, now=None):
+    """지금 쓸 AI 의 순서. mode: 이름 하나, auto, turn"""
+    now = now or dt.datetime.now()
+    if mode in NAMES:
+        return [mode]
+    ready = [k for k in NAMES if find(k)]
+    if mode == "turn" and last in ready:                 # 지난번에 쓴 것을 맨 뒤로
+        i = ready.index(last) + 1
+        ready = ready[i:] + ready[:i]
+    return [k for k in ready if resting.get(k, now) <= now]
+
+
 def codex_guard():
     """Windows 에서 쓸 보호 방식: 사용자가 Codex 에 정해 둔 것을 따르고, 없으면 관리자 권한이 필요 없는 방식"""
     try:
@@ -71,6 +111,9 @@ def command(kind, write):
         if write:
             c += ["-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true"]
         return c + ["-"]
+    if kind == "copilot":
+        return [exe, "-s", "--no-ask-user", "--no-auto-update", "--disable-builtin-mcps", "--deny-tool=shell",
+                "--allow-tool=write" if write else "--deny-tool=write"]
     tools = "Read,Grep,Glob,Edit,Write" if write else "Read,Grep,Glob,WebSearch"
     return [exe, "-p", "--output-format", "text", "--strict-mcp-config", "--tools", tools, "--allowedTools", tools,
             "--permission-mode", "acceptEdits" if write else "default"]

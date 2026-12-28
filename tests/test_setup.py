@@ -27,10 +27,10 @@ class Test(unittest.TestCase):
     def test_update_keeps_my_files(self):
         self.s.unpack(self.pack({"r-main/jarvis.pyw": "1", "r-main/tools.json": "[]", "r-main/VERSION": "1.0"}))
         self.s.settings(voice="M3")
-        (self.s.folder / "tools.json").write_text("[1]")
-        self.s.unpack(self.pack({"r-main/jarvis.pyw": "2", "r-main/tools.json": "[]", "r-main/settings.json": "{}", "r-main/VERSION": "1.1"}))
+        (self.s.folder / "tools.json").write_text('[{"name": "mine"}]')
+        self.s.unpack(self.pack({"r-main/jarvis.pyw": "2", "r-main/tools.json": '[{"name": "mine", "x": 1}, {"name": "new"}]', "r-main/settings.json": "{}", "r-main/VERSION": "1.1"}))
         read = lambda n: (self.s.folder / n).read_text()
-        self.assertEqual((read("jarvis.pyw"), read("tools.json"), read("tools.new.json"), self.s.version()), ("2", "[1]", "[]", "1.1"))
+        self.assertEqual((read("jarvis.pyw"), json.loads(read("tools.json")), self.s.version()), ("2", [{"name": "mine"}, {"name": "new"}], "1.1"))
         self.assertEqual(json.loads(read("settings.json"))["voice"], "M3")
 
     def test_bad_path_is_refused(self):

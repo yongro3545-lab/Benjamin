@@ -130,11 +130,56 @@ class Test(unittest.TestCase):
     def test_agent_command_line(self):
         old, j.brain.find = j.brain.find, lambda kind: kind
         self.addCleanup(setattr, j.brain, "find", old)
-        for kind in ("codex", "claude"):
+        for kind in ("codex", "claude", "copilot"):
             read, write = " ".join(j.brain.command(kind, False)), " ".join(j.brain.command(kind, True))
             for c in (read, write):
                 self.assertNotRegex(c, "dangerous|full-access|bypass|--trust")
-            self.assertNotRegex(read, "workspace-write|Edit|Write|acceptEdits")
+            self.assertNotRegex(read, "workspace-write|Edit|Write|acceptEdits|allow-tool=write")
+
+    def agents(self, script):
+        """AI 마다 정해 둔 (종료 코드, 출력)을 차례로 돌려준다"""
+        used = []
+
+        def command(kind, write):
+            used.append((kind, write))
+            code, text = script[kind].pop(0)
+            return [sys.executable, "-c", f"import sys; sys.stdin.buffer.read(); sys.stdout.buffer.write({text.encode()!r}); sys.exit({code})"]
+        old = j.brain.command, j.brain.find
+        j.brain.command, j.brain.find = command, lambda k: k if k in script else None
+        self.addCleanup(lambda: (setattr(j.brain, "command", old[0]), setattr(j.brain, "find", old[1])))
+        return used
+
+    def test_limit_moves_to_next_ai(self):
+        used = self.agents({"claude": [(1, "You've hit your limit · resets 11:59pm")], "codex": [(0, "답 1"), (0, "답 2")]})
+        core, seen = make(agent="auto")
+        self.assertEqual([core.ask("질문"), core.ask("또 질문")], ["답 1", "답 2"])
+        self.assertEqual([k for k, _ in used], ["claude", "codex", "codex"])      # 한도가 풀릴 때까지 다시 묻지 않는다
+
+    def test_write_is_taken_over(self):
+        used = self.agents({"claude": [(0, "작업요청: 정리\nx"), (1, "usage limit reached")], "codex": [(0, "끝냈습니다.")]})
+        core, seen = make(agent="auto")
+        core.submit(core.ask, "정리해 줘")
+        core.answer_confirm(wait(seen, "confirm")[0], True)
+        self.assertEqual(wait(seen, "answer"), "끝냈습니다.")
+        self.assertEqual(used, [("claude", False), ("claude", True), ("codex", True)])
+
+    def test_turns(self):
+        used = self.agents({"claude": [(0, "가")] * 2, "codex": [(0, "나")] * 2})
+        core, _ = make(agent="turn")
+        self.assertEqual([core.ask("질문") for _ in range(4)], ["가", "나", "가", "나"])
+
+    def test_all_resting(self):
+        self.agents({"claude": [(1, "Not logged in")], "codex": [(1, "You've hit your usage limit. Try again in 2 hours 5 minutes")]})
+        core, _ = make(agent="auto")
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "다시 말씀"):
+                core.ask("질문")
+
+    def test_reset_time(self):
+        now = j.dt.datetime(2026, 12, 29, 14, 0)
+        at = lambda t: f"{j.brain.trouble('codex', t, now).until:%d %H:%M}"
+        self.assertEqual([at("limit reached, resets 3pm"), at("usage limit. try again at 1:30 PM"), at("usage limit, try again in 2 hours 5 minutes"), at("rate limit")],
+                         ["29 15:00", "30 13:30", "29 16:06", "29 14:30"])
 
     def test_folder_plan_backup(self):
         root = TMP / "root"

@@ -23,6 +23,8 @@ LATEST = f"https://raw.githubusercontent.com/{REPO}/main/VERSION"
 WINDOWS = sys.platform == "win32"
 HIDE = 0x08000000 if WINDOWS else 0
 RUN_KEY, RUN_NAME = r"Software\Microsoft\Windows\CurrentVersion\Run", "JarvisHolo"
+AGENTS = {"claude": ("Claude Code", "@anthropic-ai/claude-code"), "codex": ("Codex", "@openai/codex"), "copilot": ("GitHub Copilot", "@github/copilot")}
+WORK = f"https://github.com/{REPO.split('/')[0]}/Benjamin-Work"
 EAR = ("silero_vad.onnx", "model.int8.onnx", "tokens.txt")
 VOICE = ("duration_predictor.int8.onnx", "text_encoder.int8.onnx", "vector_estimator.int8.onnx", "vocoder.int8.onnx",
          "tts.json", "unicode_indexer.bin", "voice.bin")
@@ -114,8 +116,14 @@ class Setup:
                 if rel == "settings.json" and out.exists():
                     continue
                 if rel == "tools.json" and out.exists() and out.read_bytes() != data:
-                    out = out.with_name("tools.new.json")
-                    self.log("고쳐 쓰신 tools.json 은 그대로 두고, 새 파일은 tools.new.json 으로 넣었습니다.")
+                    try:                                         # 내가 등록한 업무는 그대로 두고 새로 생긴 업무만 더한다
+                        mine = json.loads(out.read_text(encoding="utf-8-sig"))
+                        have = {t["name"] for t in mine}
+                        mine += [t for t in json.loads(data) if t["name"] not in have]
+                        data = json.dumps(mine, ensure_ascii=False, indent=2).encode("utf-8")
+                    except (ValueError, KeyError, TypeError):
+                        out = out.with_name("tools.new.json")
+                        self.log("tools.json 을 읽지 못해 그대로 두고, 새 파일은 tools.new.json 으로 넣었습니다.")
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(data)
 
@@ -178,23 +186,50 @@ class Setup:
 
     def connect(self, kind):
         self.need("program")
-        title = {"codex": "Codex", "claude": "Claude Code"}[kind]
+        title = AGENTS[kind][0]
         if not self.agent_path(kind):
             npm = shutil.which("npm")
             if not npm:
                 webbrowser.open("https://nodejs.org/")
                 raise RuntimeError(f"{title} 설치에는 Node.js 가 필요합니다. 열린 페이지에서 설치한 뒤 다시 눌러 주세요.")
             self.log(f"{title} 설치 중")
-            self.run([npm, "install", "-g", {"codex": "@openai/codex", "claude": "@anthropic-ai/claude-code"}[kind]])
-        if not self.agent_ready(kind):
+            self.run([npm, "install", "-g", AGENTS[kind][1]])
+        if kind == "copilot":                             # 로그인 상태를 묻는 명령이 없어 로그인 창을 열어 준다
+            self.log("GitHub Copilot 로그인 창을 엽니다. 이미 로그인했다면 닫으셔도 됩니다.")
+            subprocess.Popen([self.agent_path(kind), "login"], creationflags=0x10 if WINDOWS else 0)
+        elif not self.agent_ready(kind):
             self.log(f"{title} 로그인 창을 엽니다. 로그인은 직접 해 주세요. 끝나면 이 단추를 다시 누르면 연결됩니다.")
             subprocess.Popen([self.agent_path(kind), *(["login"] if kind == "codex" else ["auth", "login"])], creationflags=0x10 if WINDOWS else 0)
             return
-        change = {"agent": kind}
+        others = [k for k in ("claude", "codex") if k != kind and self.agent_ready(k)]
+        change = {"agent": "auto" if others and kind != "copilot" else kind}
         if self.folder.parent.name == "AI_프로그램" and not self.settings().get("projects_root"):
             change["projects_root"] = str(self.folder.parent)
         self.settings(**change)
-        self.log(f"{title} 를 연결했습니다. 자비스가 켜져 있으면 종료했다가 다시 실행해 주세요.")
+        self.log(f"{title} 를 연결했습니다." + (" 이제 Claude Code 를 먼저 쓰고, 한도가 차면 Codex 가 이어받습니다." if change["agent"] == "auto" else "") + " 자비스가 켜져 있으면 종료했다가 다시 실행해 주세요.")
+
+    # ── 11 현황판, 12 회사 PC ──
+    def share_role(self):
+        try:
+            return json.loads((self.folder / "share" / ".device").read_text(encoding="utf-8"))["role"]
+        except (OSError, ValueError, KeyError):
+            return ""
+
+    def connect_share(self, url, role):
+        self.need("program", "venv")
+        if not shutil.which("git"):
+            webbrowser.open("https://git-scm.com/downloads/win")
+            raise RuntimeError("git 이 필요합니다. 열린 페이지에서 설치한 뒤 다시 눌러 주세요.")
+        try:
+            self.run([self.python(), self.folder / "share.py", "init", url.strip(), "--role", role])
+        except RuntimeError:
+            raise RuntimeError("연결하지 못했습니다. 아래 안내를 확인해 주세요. 저장소가 없으면 '저장소 만들기'에서 비공개로 만들면 됩니다.") from None
+
+    def company_mode(self):
+        """회사 PC: 외부 AI 와 카메라를 끄고 Copilot 만 쓴다"""
+        self.need("program")
+        self.settings(agent="copilot", camera_allowed=False, projects_root="")
+        self.log("외부 AI(Claude, Codex)와 카메라를 껐습니다. 8단계에서 Copilot 을 연결하면 AI 를 쓸 수 있습니다.")
 
     # ── 9 바로가기, 10 자동 시작 ──
     def desktop(self):
@@ -243,7 +278,8 @@ class Setup:
 
     def steps(self):
         """(이름, 설명, 완료 확인, 실행, 단추 이름, 자동 설치에 포함)"""
-        agent = lambda: {"codex": "Codex 연결됨", "claude": "Claude Code 연결됨"}.get(self.settings().get("agent", ""), "")
+        agent = lambda: {"auto": "자동 전환", "turn": "번갈아 쓰기", **{k: v[0] + " 연결됨" for k, v in AGENTS.items()}}.get(self.settings().get("agent", ""), "")
+        company = lambda: self.settings().get("agent") == "copilot" and self.settings().get("camera_allowed") is False and "적용됨"
         return [
             ("프로그램 받기", "GitHub 에서 최신 자비스를 받습니다", lambda: self.has_program() and f"버전 {self.version() or '이전'}", self.get_program, "받기", True),
             ("실행 환경", "자비스 전용 Python 공간을 만듭니다", lambda: self.python().exists(), self.make_venv, "만들기", True),
@@ -252,15 +288,19 @@ class Setup:
             ("목소리", "한국어 목소리 21가지, 설치 후 약 140MB", lambda: self.has("voice", VOICE), lambda: self.models("voice"), "받기", True),
             ("손동작 (선택)", "카메라로 폴더를 가리켜 여는 모델", lambda: self.has("", ("hand_landmarker.task",)), lambda: self.models("hand"), "받기", True),
             ("정밀 받아쓰기 (선택)", "긴 문장을 더 정확히 받아씁니다, 약 500MB", lambda: self.has("whisper", ("model.bin",)), self.get_whisper, "받기", False),
-            ("AI 업무 비서 연결 (선택)", "Codex 또는 Claude Code. 대화와 읽은 파일이 해당 회사로 전송됩니다", agent, None, "", False),
+            ("AI 업무 비서 연결 (선택)", "둘 이상 연결하면 한도가 찰 때 이어받습니다. 대화와 읽은 파일은 해당 회사로 전송됩니다", agent,
+             [(v[0].split()[0].replace("GitHub", "Copilot"), lambda k=k: self.connect(k)) for k, v in AGENTS.items()], "", False),
             ("바탕화면 바로가기", "더블클릭으로 자비스를 부릅니다", self.has_shortcut, self.make_shortcut, "만들기", True),
             ("자동 시작 (선택)", "Windows 를 켜면 숨은 채 대기합니다", lambda: self.autostart() and "켜짐", self.toggle_autostart, "켜기/끄기", False),
+            ("업무 현황판 공유 (선택)", "비공개 저장소로 집과 회사, 여러 AI 가 한 일을 이어받습니다",
+             lambda: {"home": "집 PC", "company": "회사 PC · 받기 전용"}.get(self.share_role(), ""), [("만들기", None), ("집 PC", "home"), ("회사 PC", "company")], "", False),
+            ("회사 PC 설정 (회사에서만)", "외부 AI 와 카메라를 끄고 Copilot 만 씁니다", company, self.company_mode, "적용", False),
         ]
 
 
 def window():
     import tkinter as tk
-    from tkinter import filedialog, ttk
+    from tkinter import filedialog, simpledialog, ttk
     if WINDOWS:
         import ctypes
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -324,6 +364,15 @@ def window():
             s.folder = Path(d)
             show_all()
 
+    def share_button(role):
+        if role is None:
+            webbrowser.open(f"https://github.com/new?name={WORK.rsplit('/', 1)[1]}&visibility=private")
+            now.config(text="열린 페이지에서 Private 인지 확인하고 Create repository 를 누른 뒤, '집 PC'를 눌러 주세요.", fg=GOLD)
+            return
+        url = simpledialog.askstring("업무 현황판", "비공개 저장소 주소" + ("\n회사 PC는 받기 전용으로 연결합니다." if role == "company" else ""), initialvalue=WORK, parent=root)
+        if url:
+            work([("업무 현황판", lambda: s.connect_share(url, role))])
+
     def pump():
         while not events.empty():
             kind, d = events.get()
@@ -379,18 +428,22 @@ def window():
     grid.columnconfigure((0, 1), weight=1, uniform="card")
     for i, (name, desc, _, run, text, _) in enumerate(s.steps()):
         c = tk.Frame(grid, bg=CARD, highlightbackground=LINE, highlightthickness=1)
-        c.grid(row=i // 2, column=i % 2, sticky="nsew", padx=6, pady=5)
+        c.grid(row=i // 2, column=i % 2, sticky="nsew", padx=6, pady=4)
         c.columnconfigure(1, weight=1)
         mark = label(c, "○", 13, DIM)
         mark.grid(row=0, column=0, padx=(12, 6), pady=(9, 0))
         label(c, f"{i + 1}. {name}", 11, bold=True).grid(row=0, column=1, sticky="w", pady=(9, 0))
         state = label(c, "", 9, DIM)
         state.grid(row=0, column=2, padx=12, pady=(9, 0), sticky="e")
-        label(c, desc, 9, DIM, wraplength=310 if run else 225).grid(row=1, column=1, sticky="w", pady=(2, 10))
+        label(c, desc, 9, DIM, wraplength=165 if isinstance(run, list) else 310).grid(row=1, column=1, sticky="w", pady=(2, 10))
         side = tk.Frame(c, bg=CARD)
         side.grid(row=1, column=2, padx=12, pady=(2, 10), sticky="e")
-        acts = [(text, lambda i=i: work([(s.steps()[i][0], s.steps()[i][3])]))] if run else [
-            (t, lambda k=k, t=t: work([(t + " 연결", lambda: s.connect(k))])) for t, k in (("Codex", "codex"), ("Claude", "claude"))]
+        if not isinstance(run, list):
+            acts = [(text, lambda i=i: work([(s.steps()[i][0], s.steps()[i][3])]))]
+        elif name.startswith("AI"):
+            acts = [(t, lambda t=t, f=f: work([(t + " 연결", f)])) for t, f in run]
+        else:
+            acts = [(t, lambda r=r: share_button(r)) for t, r in run]
         for t, a in acts:
             b = button(side, t, a)
             b.pack(side="left", padx=(6, 0))
@@ -405,7 +458,7 @@ def window():
     ttk.Style().configure("J.Horizontal.TProgressbar", background=GOLD, troughcolor=CARD, bordercolor=BG, lightcolor=GOLD, darkcolor=GOLD, thickness=5)
     bar = ttk.Progressbar(foot, style="J.Horizontal.TProgressbar", maximum=100)
     bar.pack(fill="x", pady=6)
-    log = tk.Text(foot, height=7, highlightthickness=0, bg="#080b0f", fg=DIM, relief="flat", font=("Consolas", 9), state="disabled", padx=10, pady=8, wrap="word")
+    log = tk.Text(foot, height=5, highlightthickness=0, bg="#080b0f", fg=DIM, relief="flat", font=("Consolas", 9), state="disabled", padx=10, pady=8, wrap="word")
     log.pack(fill="both", expand=True)
 
     def newer():

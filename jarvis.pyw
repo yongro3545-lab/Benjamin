@@ -1495,10 +1495,14 @@ def tray(app, w):
     boot.setEnabled(WINDOWS)
     who = menu.addMenu("AI 연결")
     minds = {}
-    for key, label in (("codex", "Codex"), ("claude", "Claude Code"), ("", "사용 안 함")):
+    for key, label in ({**C.brain.MODES, **{k: n + "만" for k, n in C.brain.NAMES.items()}, "": "사용 안 함"}).items():
         minds[key] = who.addAction(label, lambda k=key: (w.s.__setitem__("agent", k), C.save_settings(w.s)))
         minds[key].setCheckable(True)
     menu.addAction("설치 대시보드 열기", lambda: __import__("subprocess").Popen([sys.executable, str(BASE / "setup.pyw")], cwd=BASE))
+    menu.addAction("업무 현황판 열기", lambda: w.core.share("open") if w.core.shared() else w.say("현황판이 아직 연결되지 않았습니다. 설치 대시보드에서 연결해 주세요."))
+    app._share = QTimer()                                  # 다른 PC의 기록을 5분마다 받는다
+    app._share.timeout.connect(lambda: w.core.shared() and w.core.share("sync"))
+    app._share.start(300_000)
     talk = menu.addMenu("목소리")
     picks = {}
     for name, (_, label, _) in VOICES.items():

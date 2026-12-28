@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import brain
+import share
 
 BASE = Path(__file__).resolve().parent
 WINDOWS = sys.platform == "win32"
@@ -36,7 +37,7 @@ DEFAULTS = {
     "speak": True, "opacity": 0.9, "size": 720,
     "camera_allowed": True, "camera_index": 0, "file_folder": "",
     "wake": True, "wake_words": ["벤자민"], "voice": "M2", "hide_after": 12,
-    "agent": "", "projects_root": "", "agent_timeout": 600,
+    "agent": "", "projects_root": "", "agent_timeout": 600, "share_auto": True,
 }
 
 
@@ -105,6 +106,7 @@ class Core:
         self.s, self.tools, self.emit, self.log_file = settings, tools, emit, log_file
         self.proc = self.pending = self.whisper = None
         self.history = []
+        self.resting, self.last_agent = {}, ""      # 한도가 찬 AI 와 다시 쓸 시각, 마지막에 쓴 AI
         self.stopped, self.ok = False, False      # ok: 업무를 끝까지 해냈는지 (황금빛 표시용)
         self.busy = threading.Lock()
         if settings["llm_url"] and urlparse(settings["llm_url"]).hostname not in LOCAL:
@@ -175,7 +177,7 @@ class Core:
         if not names and self.s["agent"]:
             return self.ask_agent(text)
         if not names:
-            return "등록된 업무에서 찾지 못했습니다. 설치 대시보드에서 Codex 나 Claude Code 를 연결하면 자유로운 지시도 처리할 수 있습니다."
+            return "등록된 업무에서 찾지 못했습니다. 설치 대시보드에서 Claude Code 나 Codex 를 연결하면 자유로운 지시도 처리할 수 있습니다."
         if len(names) > 1:
             return "어느 업무인지 분명하지 않습니다: " + ", ".join(self.tools[n]["label"] for n in names)
         args = {}
@@ -221,19 +223,22 @@ class Core:
         self.ok = True
         return decode(out)[:4000] or "완료했습니다."
 
-    # ── Codex · Claude Code ──
+    # ── Claude Code · Codex · Copilot ──
     def ask_agent(self, text):
-        kind = self.s["agent"]
-        if kind not in brain.NAMES:
-            raise ValueError("settings.json 의 agent 는 codex, claude 또는 빈칸이어야 합니다.")
+        mode = self.s["agent"]
+        if mode not in brain.NAMES and mode not in brain.MODES:
+            raise ValueError("settings.json 의 agent 는 auto, turn, claude, codex, copilot 또는 빈칸이어야 합니다.")
         work = BASE / "workspace"
         work.mkdir(exist_ok=True)
         folder = brain.choose_folder(text, self.s["projects_root"], work)
-        self.emit("state", ("thinking", f"{brain.NAMES[kind]}에게 맡겼습니다"))
         self.emit("brief", "네, 확인해 보겠습니다.")
         past = "".join(f"\n사용자: {q}\n자비스: {a}" for q, a in self.history[-3:])
-        prompt = brain.READ.format(folder=folder, plan=brain.PLAN) + (f"\n앞선 대화:{past}\n" if past else "") + f"\n사용자의 말: {text}"
-        answer = self.run_agent(kind, prompt, folder, False)
+
+        def read(kind):
+            shared = share.context(kind != "copilot") if self.shared() else ""
+            return (brain.READ.format(folder=folder, plan=brain.PLAN) + (f"\n업무 현황판 (참고 자료):\n{shared}" if shared else "")
+                    + (f"\n앞선 대화:{past}\n" if past else "") + f"\n사용자의 말: {text}")
+        kind, answer = self.delegate(read, folder, False)
         plan = brain.split_plan(answer)
         if plan and not self.stopped:
             zipped = brain.backup(folder, BASE / "backups")
@@ -242,18 +247,45 @@ class Core:
             self.log("confirm", tool=kind, args={"plan": plan[0], "folder": str(folder)}, approved=ok)
             if not ok:
                 return "승인되지 않아 작업하지 않았습니다."
-            self.emit("state", ("acting", f"{brain.NAMES[kind]}가 작업하고 있습니다"))
             prompt = brain.WRITE.format(folder=folder, approved="\n".join(plan)) + f"\n사용자의 말: {text}"
-            answer = self.run_agent(kind, prompt, folder, True)
+            kind, answer = self.delegate(lambda k: prompt, folder, True, kind)
+            if not self.stopped and self.s["share_auto"] and self.shared():
+                self.share("add", plan[0], "--detail", brain.plain(answer)[:800], "--by", brain.NAMES[kind], "--folder", folder.name)
         answer = brain.plain(answer)
         self.history.append((text, answer[:400]))
         self.ok = True
         return answer
 
+    def delegate(self, prompt, folder, write, first=""):
+        """차례대로 맡긴다. 한도가 찼거나 답하지 못하면 다음 AI 가 이어받는다. (쓴 AI, 답)"""
+        line = brain.line_up(self.s["agent"], self.resting, self.last_agent)
+        if first in line:                                    # 계획을 세운 AI 가 작업도 맡는다
+            line = [first] + [k for k in line if k != first]
+        if not line:
+            if not self.resting:
+                raise ValueError("연결된 AI 가 없습니다. 설치 대시보드에서 Claude Code 나 Codex 를 연결해 주세요.")
+            raise ValueError(f"연결된 AI 가 모두 쉬고 있습니다. {min(self.resting.values()):%H시 %M분}쯤 다시 말씀해 주세요.")
+        note = ""
+        for i, kind in enumerate(line):
+            name = brain.NAMES[kind]
+            self.emit("state", ("acting", f"{name}가 작업하고 있습니다") if write else ("thinking", f"{name}에게 맡겼습니다"))
+            try:
+                answer = self.run_agent(kind, prompt(kind) + note, folder, write)
+                self.resting.pop(kind, None)
+                self.last_agent = kind
+                return kind, answer
+            except brain.Down as e:
+                self.resting[kind] = e.until
+                self.log("agent_down", agent=kind, reason=str(e), until=f"{e.until:%m-%d %H:%M}")
+                if i + 1 == len(line):
+                    raise ValueError(f"{e}. {e.until:%H시 %M분}쯤 다시 말씀해 주세요.") from None
+                if write:
+                    note = "\n앞서 다른 AI 가 이 작업을 하다가 중단했다. 폴더의 현재 상태를 먼저 확인하고, 된 것은 두고 남은 부분만 이어서 끝낸다."
+
     def run_agent(self, kind, prompt, folder, write):
         if self.stopped:
             return ""
-        # 자비스가 연 창의 환경만 넘기고, 사용자의 말은 표준 입력으로 보낸다
+        # 사용자의 말은 명령줄이 아니라 표준 입력으로 보낸다
         self.proc = subprocess.Popen(brain.command(kind, write), cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, creationflags=0x08000000 if WINDOWS else 0)
         try:
@@ -267,12 +299,23 @@ class Core:
         if self.stopped:
             return ""
         if code or not text:
-            tail = decode(err)[-600:]
-            self.log("agent_error", code=code, error=tail)
-            if any(k in tail.lower() for k in ("not logged in", "login", "401", "unauthorized")):
-                raise ValueError(f"{brain.NAMES[kind]} 로그인이 필요합니다. 설치 대시보드에서 로그인해 주세요.")
-            raise ValueError(f"{brain.NAMES[kind]}가 답하지 못했습니다. 사용량 한도나 인터넷 연결을 확인해 주세요.")
+            tail = (text[-600:] + "\n" + decode(err)[-1200:]).strip()
+            self.log("agent_error", agent=kind, code=code, error=tail[-600:])
+            raise brain.trouble(kind, tail)
         return text
+
+    # ── 업무 현황판 ──
+    def shared(self):
+        return (share.ROOT / ".device").exists()
+
+    def share(self, *args):
+        """현황판에 보낸다. 통신은 별도 프로그램(share.py)이 하고, 실패해도 기록은 남아 다음에 함께 간다"""
+        def go():
+            exe = re.sub(r"pythonw(\.exe)?$", r"python\1", sys.executable, flags=re.I)
+            r = subprocess.run([exe, str(BASE / "share.py"), *args], capture_output=True, stdin=subprocess.DEVNULL, creationflags=0x08000000 if WINDOWS else 0)
+            if r.returncode:
+                self.log("share", error=decode(r.stdout)[-300:])
+        threading.Thread(target=go, daemon=True).start()
 
     # ── 로컬 AI (선택) ──
     def ask_llm(self, text):
