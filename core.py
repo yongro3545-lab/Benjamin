@@ -101,7 +101,7 @@ def build(tool, args):
 def decode(data):
     for enc in ("utf-8", "cp949"):
         try:
-            return data.decode(enc).strip()
+            return data.decode(enc).replace("\r\n", "\n").strip()
         except UnicodeDecodeError:
             pass
     return data.decode("utf-8", "replace").strip()
