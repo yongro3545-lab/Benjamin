@@ -32,6 +32,8 @@ for n in ("판매실적.xlsx", "회의록.docx", "위험.exe", "~$임시.docx", 
 
 class Test(unittest.TestCase):
     def setUp(self):
+        core.save_settings = lambda s: None
+        holo.agenda.FILE = TMP / "schedule.json"
         self.w = holo.Hologram({**core.DEFAULTS, "speak": False, "file_folder": str(DESK), "wake": None, "hide_after": 0}, TOOLS)
         self.w.core.log_file = TMP / "log.jsonl"
         self.w.show()
@@ -180,12 +182,40 @@ class Test(unittest.TestCase):
         w, said = self.w, []
         w.say = said.append
         holo.agenda.FILE = TMP / "schedule.json"
-        for text, want in {"할 수 있는 일 알려줘": "AI 없이", "일정 추가해 줘 내일 오후 두 시 회의": "내일 오후 2시, 회의", "10분 뒤에 알려줘": "알려 드리겠습니다",
+        for text, want in {"할 수 있는 일 알려줘": "화면에", "일정 추가해 줘 내일 오후 두 시 회의": "내일 오후 2시, 회의", "10분 뒤에 알려줘": "알려 드리겠습니다",
                            "방금 일정 취소해 줘": "지웠습니다", "지금 몇 시야": "요일", "컴퓨터 상태 알려줘": ""}.items():
             self.assertTrue(w.local(text), text)
             self.assertIn(want, said[-1], text)
-        for text in ("내일 일정 알려줘", "내일 회의 몇 시야", "프로그램 상태 알려줘", "작업 상황 알려줘", "메일 확인해줘", "보고서 요약해 줘", "현황판 열어 줘", "없는프로그램이름 열어 줘"):
+        for text in ("내일 일정 알려줘", "내일 회의 몇 시야", "프로그램 상태 알려줘", "작업 상황 알려줘", "메일 확인해줘", "보고서 요약해 줘", "현황판 열어 줘", "매출 대시보드 만들어 줘", "보고서 업데이트해 줘", "없는프로그램이름 열어 줘"):
             self.assertFalse(w.local(text), text)
+
+    def test_dashboard(self):
+        w = self.w
+        w.board(0)
+        p = w.panel
+        for i in range(len(p.PAGES)):
+            p.go(i)
+            p.live()
+            self.assertEqual(p.stack.currentIndex(), i)
+        w.on_core("report", ("안 읽은 메일 정리", "■ 자료 요청"))
+        self.assertEqual((p.stack.currentIndex(), p.rep.toPlainText()), (1, "■ 자료 요청"))
+        said = []
+        w.say = said.append
+        self.assertTrue(w.local("이피 열어 줘"))
+        self.assertIn("주소", said[-1])
+        p.close()
+
+    def test_every_listed_job_is_known(self):
+        w, tools = self.w, core.load_tools()
+        for _, items in holo.panel.features.GROUPS:
+            for name, say, _, need, _ in items:
+                if need == "ai" or say in ("소리 줄여 줘", "엑셀 열어 줘", "보고서 파일 찾아 줘"):
+                    continue
+                w.say = lambda t: None
+                keys = [n for n, x in tools.items() if any(k.replace(" ", "") in say.replace(" ", "") for k in x["keywords"])]
+                self.assertTrue(len(keys) == 1 or w.local(say), f"{name}: {keys}")
+        if w.panel:
+            w.panel.close()
 
     def test_reminder_wakes(self):
         w, said = self.w, []

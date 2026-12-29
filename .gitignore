@@ -10,3 +10,4 @@ share/
 schedule.json
 schedule.tmp
 ai_usage.jsonl
+my_voice.npz

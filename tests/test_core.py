@@ -101,7 +101,7 @@ class Test(unittest.TestCase):
         """진짜 AI 대신 정해진 답을 돌려주는 명령"""
         calls, answers = [], list(answers)
 
-        def command(kind, write):
+        def command(kind, write, *_):
             calls.append(write)
             return [sys.executable, "-c", "import sys; sys.stdin.buffer.read(); sys.stdout.buffer.write(" + repr(answers.pop(0).encode()) + ")"]
         old, j.brain.command = j.brain.command, command
@@ -140,7 +140,7 @@ class Test(unittest.TestCase):
         """AI 마다 정해 둔 (종료 코드, 출력)을 차례로 돌려준다"""
         used = []
 
-        def command(kind, write):
+        def command(kind, write, *_):
             used.append((kind, write))
             code, text = script[kind].pop(0)
             return [sys.executable, "-c", f"import sys; sys.stdin.buffer.read(); sys.stdout.buffer.write({text.encode()!r}); sys.exit({code})"]

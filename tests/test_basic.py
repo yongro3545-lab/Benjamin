@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 TMP = Path(tempfile.mkdtemp())
 os.environ["JARVIS_OUTPUT"] = str(TMP)
@@ -51,7 +52,7 @@ class Test(unittest.TestCase):
         c = core.Core({**core.DEFAULTS}, core.load_tools(), lambda k, d: None, TMP / "log")
         ran = []
         c.run_tool = lambda name, args: ran.append((name, args)) or "ok"
-        for text, want in {"내일 일정 알려줘": "schedule", "오늘 회의 있어": "schedule", "메일 확인해줘": "mail", "프로그램 상태 알려줘": "apps", "엑셀 켜져 있어": "apps",
+        for text, want in {"내일 일정 알려줘": "schedule", "오늘 회의 있어": "schedule", "메일 확인해줘": "mail", "김부장 메일 찾아 줘": "mail", "화면 정리해 줘": "look", "아침 브리핑 해 줘": "brief", "오늘 한 일 정리해 줘": "day", "프로그램 상태 알려줘": "apps", "엑셀 켜져 있어": "apps",
                            "작업 현황 알려줘": "work", "지금 작업하고 있는 상황 알려줘": "work", "코파일럿 사용량 알려줘": "usage", "깃허브 토큰 얼마나 썼어": "usage",
                            "메모해줘 내일 확인": "memo_add", "남은 일 알려줘": "share_list"}.items():
             c.ask(text)
@@ -84,6 +85,68 @@ class Test(unittest.TestCase):
         self.assertIn("네트워크", t("fetch failed: self signed certificate"))
         self.assertIn("로그인", t("No authentication information found."))
         self.assertIn("한도", t("You have exhausted your budget"))
+
+    def outlook(self, mails):
+        """아웃룩 대신 쓰는 가짜 받은 편지함"""
+        class Box:
+            def __init__(self, rows): self.rows, self.i = rows, 0
+            def Sort(self, *_): pass
+            def Restrict(self, _): return Box([r for r in self.rows if r.UnRead])
+            def GetFirst(self): self.i = 0; return self.GetNext()
+            def GetNext(self):
+                self.i += 1
+                return self.rows[self.i - 1] if self.i <= len(self.rows) else None
+        rows = [SimpleNamespace(Class=43, ReceivedTime=dt.datetime.now(), SenderName=a, Subject=b, Body=c, UnRead=d, Importance=1) for a, b, c, d in mails]
+        app = SimpleNamespace(GetNamespace=lambda _: SimpleNamespace(GetDefaultFolder=lambda _: SimpleNamespace(Items=Box(rows))))
+        old, pcinfo.outlook = pcinfo.outlook, lambda: (app, "")
+        self.addCleanup(setattr, pcinfo, "outlook", old)
+
+    def test_mail(self):
+        self.outlook([("이대리", "점심", "오늘 메뉴는 국수입니다.", True), ("김부장", "실적 자료", "1월 5일까지 양식을 작성해 회신 부탁드립니다.\n-----Original Message-----\n2월 9일까지 제출 바랍니다.", True), ("박과장", "공지", "읽은 메일", False)])
+        said, _, report = pcinfo.mail("메일 정리해 줘").partition("\f")
+        self.assertIn("2통입니다. 기한이 적힌 것이 1통", said)
+        self.assertLess(report.index("실적 자료"), report.index("점심"))              # 기한이 있는 메일이 먼저
+        self.assertNotIn("2월 9일", report)
+        self.assertNotIn("박과장", report)
+        self.assertIn("1통", pcinfo.mail("김부장 메일 찾아 줘"))
+
+    def test_mail_is_not_logged(self):
+        c = core.Core({**core.DEFAULTS}, {"mail": {"name": "mail", "label": "메일", "keywords": ["메일"], "risk": "read", "private": True,
+                      "command": [sys.executable, "-c", "print('비밀 제목\\f결과\\n비밀 본문')"]}}, lambda k, d: seen.append((k, d)), TMP / "private.jsonl")
+        seen = []
+        self.assertEqual(c.ask("메일"), "비밀 제목")
+        self.assertIn(("report", ("결과", "비밀 본문")), seen)
+        self.assertNotIn("비밀", (TMP / "private.jsonl").read_text(encoding="utf-8"))
+
+    def test_ai_gets_text_only_after_yes(self):
+        c = core.Core({**core.DEFAULTS, "agent": "copilot"}, {}, lambda k, d: None, TMP / "log")
+        sent = []
+        c.delegate = lambda p, *a: sent.append(p("copilot")) or ("copilot", "정리")
+        c.confirm = lambda *a: False
+        self.assertIn("보내지 않았", c.organize("제목", "본문"))
+        self.assertEqual(sent, [])
+        c.confirm = lambda *a: True
+        c.organize("제목", "본문")
+        self.assertIn("본문", sent[0])
+
+    def test_copilot_bridge(self):
+        import jarvis_mcp as m
+        old, pcinfo.settings = pcinfo.settings, lambda: {}
+        self.addCleanup(setattr, pcinfo, "settings", old)
+        call = lambda: m.answer({"method": "tools/call", "params": {"name": "schedule", "arguments": {}}})["content"][0]["text"]
+        self.assertIn("허용하지 않았", call())
+        pcinfo.settings = lambda: {"ai_reads_pc": True}
+        self.assertIn("일정", call())
+        self.assertNotIn("허용하지", call())
+
+    def test_old_tools_file(self):
+        old, core.BASE = core.BASE, TMP
+        self.addCleanup(setattr, core, "BASE", old)
+        (TMP / "builtin.json").write_text((ROOT / "builtin.json").read_text(encoding="utf-8"), encoding="utf-8")
+        (TMP / "tools.json").write_text(json.dumps([{"name": "mail", "command": ["{python}", "pcinfo.py", "mail"]}, {"name": "mine", "command": ["{python}", "my.py"]}]), encoding="utf-8")
+        t = core.load_tools()
+        self.assertIn("메일정리", t["mail"]["keywords"])
+        self.assertIn("mine", t)
 
     def test_token_count(self):
         p = TMP / "t.jsonl"

@@ -38,6 +38,7 @@ DEFAULTS = {
     "camera_allowed": True, "camera_index": 0, "file_folder": "",
     "wake": True, "wake_words": ["벤자민"], "wake_heard": [], "mic": "", "voice": "M2", "hide_after": 12,
     "agent": "", "projects_root": "", "agent_timeout": 600, "share_auto": True,
+    "sites": {"EP": "", "메일함": ""}, "brief_at": "", "auto_update": False, "ai_reads_pc": False,
 }
 
 
@@ -64,12 +65,19 @@ def save_settings(s):
     path = BASE / "settings.json"
     if path.exists():
         old = json.loads(path.read_text(encoding="utf-8-sig"))
-        old.update({k: s[k] for k in ("wake", "voice", "agent", "mic", "wake_heard")})
+        old.update({k: s[k] for k in ("wake", "voice", "agent", "mic", "wake_heard", "sites", "brief_at", "auto_update", "ai_reads_pc")})
         path.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def load_tools():
-    return {t["name"]: t for t in json.loads((BASE / "tools.json").read_text(encoding="utf-8-sig"))}
+    """기본 업무(builtin.json)에 내가 추가한 업무(tools.json)를 더한다"""
+    tools = {t["name"]: t for t in json.loads((BASE / "builtin.json").read_text(encoding="utf-8"))}
+    mine = BASE / "tools.json"
+    for t in json.loads(mine.read_text(encoding="utf-8-sig")) if mine.exists() else ():
+        old = t["name"] in tools and any(p in ("notes.py", "share.py", "pcinfo.py") for p in t["command"])      # 예전 버전이 넣어 둔 기본 업무
+        if not old:
+            tools[t["name"]] = t
+    return tools
 
 
 # ───────────────────────── 업무 실행 ─────────────────────────
@@ -105,7 +113,7 @@ class Core:
     def __init__(self, settings, tools, emit, log_file=BASE / "jarvis_log.jsonl"):
         self.s, self.tools, self.emit, self.log_file = settings, tools, emit, log_file
         self.proc = self.pending = self.whisper = None
-        self.history = []
+        self.history, self.private = [], False
         self.resting, self.last_agent = {}, ""      # 한도가 찬 AI 와 다시 쓸 시각, 마지막에 쓴 AI
         self.stopped, self.ok = False, False      # ok: 업무를 끝까지 해냈는지 (황금빛 표시용)
         self.busy = threading.Lock()
@@ -161,12 +169,13 @@ class Core:
 
     # ── 지시 처리 ──
     def ask(self, text):
+        self.private = False
         self.emit("state", ("thinking", "생각 중"))
         if self.s["llm_url"] and self.s["llm_model"]:
             answer = self.ask_llm(text)
         else:
             answer = self.ask_keyword(text)
-        self.log("turn", question=text, answer=answer[:500])
+        self.log("turn", question=text, answer="(메일·화면 내용은 기록하지 않음)" if self.private else answer[:500])
         return answer
 
     def ask_keyword(self, text):
@@ -217,11 +226,16 @@ class Core:
             self.proc.communicate()
             return "제한 시간을 넘겨 중단했습니다."
         code, self.proc = self.proc.returncode, None
-        self.log("tool", tool=name, args=values, code=code)
+        self.log("tool", tool=name, args={} if tool.get("private") else values, code=code)
         if code and not self.stopped:
             return f"{tool['label']} 실행 오류: {decode(err)[-400:]}"
         self.ok = True
-        return decode(out)[:4000] or "완료했습니다."
+        said, _, more = decode(out).partition("\f")
+        self.private = bool(tool.get("private"))
+        if more:
+            title, _, body = more.partition("\n")
+            self.emit("report", (title, body))
+        return said.strip()[:4000] or "완료했습니다."
 
     # ── Claude Code · Codex · Copilot ──
     def ask_agent(self, text):
@@ -261,6 +275,28 @@ class Core:
         self.ok = True
         return answer
 
+    def organize(self, title, text, wish=""):
+        """대시보드에 떠 있는 메일이나 화면의 글을 AI 로 정리한다. 보내기 전에 꼭 승인을 받는다"""
+        self.private = True
+        mode = self.s["agent"]
+        if not mode:
+            return "연결된 AI 가 없습니다. 대시보드의 'Copilot 연결'에서 연결해 주세요."
+        ask = brain.ORGANIZE.format(wish=wish or "요점, 기한이 있는 일, 내가 할 일, 답장이 필요한 것으로 나누어 정리", title=title, text=text[:24000])
+        line = brain.line_up(mode, self.resting, self.last_agent) if mode != "handoff" else []
+        name = "Copilot 창" if mode == "handoff" else " 또는 ".join(brain.NAMES[k] for k in line) or "AI"
+        if not self.confirm(f"{name}에 보내", f"{title}\n글자 {min(len(text), 24000):,}자가 외부 AI 서비스로 전송됩니다"):
+            return "보내지 않았습니다."
+        work = BASE / "workspace"
+        work.mkdir(exist_ok=True)
+        if mode == "handoff":
+            self.emit("copy", ask)
+            self.ok = True
+            return brain.hand_over(ask, work)
+        kind, answer = self.delegate(lambda k: ask, work, False)
+        self.emit("report", (f"{title} · {brain.NAMES[kind]} 정리", answer))
+        self.ok = True
+        return f"{brain.NAMES[kind]}가 정리했습니다. 화면에서 확인해 주세요."
+
     def delegate(self, prompt, folder, write, first=""):
         """차례대로 맡긴다. 한도가 찼거나 답하지 못하면 다음 AI 가 이어받는다. (쓴 AI, 답)"""
         line = brain.line_up(self.s["agent"], self.resting, self.last_agent)
@@ -293,7 +329,7 @@ class Core:
         # 사용자의 말은 명령줄이 아니라 표준 입력으로 보낸다
         trace = Path(tempfile.gettempdir()) / f"jarvis-{time.monotonic_ns()}.jsonl"
         env = {**os.environ, "COPILOT_OTEL_FILE_EXPORTER_PATH": str(trace)} if kind == "copilot" else None
-        self.proc = subprocess.Popen(brain.command(kind, write), cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.proc = subprocess.Popen(brain.command(kind, write, self.s["ai_reads_pc"]), cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, env=env, creationflags=0x08000000 if WINDOWS else 0)
         try:
             out, err = self.proc.communicate(prompt.encode("utf-8"), timeout=self.s["agent_timeout"])

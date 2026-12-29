@@ -11,6 +11,8 @@ from pathlib import Path
 
 import numpy as np
 
+from myvoice import MyVoice
+
 RATE = 16000
 CHO, JUNG, JONG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ", "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ", " ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"
 ENGLISH = (("hey", "헤이"), ("jarvis", "자비스"), ("benjamin", "벤자민"), ("ja mean", "자민"), ("jamin", "자민"), ("ja min", "자민"), ("자民", "자민"))
@@ -117,6 +119,8 @@ class Ear(threading.Thread):
         self.running, self.listen_until, self.mute_until = True, 0.0, 0.0
         self.engine = None
         self.device, self.heard, self.on_demand, self.reopen = device, list(heard), on_demand, False      # on_demand: 단축키를 눌렀을 때만 마이크를 연다
+        self.mine, self.test_sounds = MyVoice.load(), []      # 등록한 내 목소리, 점검 창에서 들은 소리(메모리에만 둔다)
+        self.tape = None                               # 마이크 시험: 3초만 메모리에 담았다가 들려주고 버린다
         self.near = -99.0                              # 비슷한 말을 마지막으로 들은 때
         self.level, self.loudest, self.blocks, self.testing, self.test_heard = 0.0, 0.0, 0, False, []
         self.recent = collections.deque(maxlen=8)      # 최근에 들은 말 (저장하지 않고 끄면 사라진다)
@@ -148,10 +152,13 @@ class Ear(threading.Thread):
 
     def start_test(self):
         self.level, self.loudest, self.blocks, self.test_heard, self.testing = 0.0, 0.0, 0, [], True
+        self.test_sounds = []
 
     def feed(self, block, now=None):
         now = time.monotonic() if now is None else now
         peak = float(np.abs(block).max())
+        if self.tape is not None:
+            self.tape.append(block)
         self.level, self.loudest, self.blocks = max(peak, self.level * .85), max(self.loudest, peak), self.blocks + 1
         if now < self.mute_until:                      # 자비스가 말하는 동안에는 자기 목소리를 듣지 않는다
             self.vad.reset()
@@ -173,9 +180,13 @@ class Ear(threading.Thread):
             seg = seg * min(20.0, .3 / peak)
             text = self.text(seg)
             rest = match(text, self.names, heard=self.heard)
+            if rest is None and self.mine.names:       # 글자로는 달라도, 등록한 내 목소리로 부른 소리면 알아듣는다
+                rest, cut = self.by_voice(seg, text)
+                seg = seg[cut:]
             if self.testing:                           # 점검하는 동안에는 깨어나지 않고 들은 말만 보여 준다
                 if text:
                     self.test_heard.append((text, rest is not None))
+                    self.test_sounds = (self.test_sounds + [seg])[-20:]
                 continue
             close = rest is None and bool(text) and nearly(text, self.names)
             if close:
@@ -194,6 +205,19 @@ class Ear(threading.Thread):
             elif now < self.listen_until and text:
                 self.listen_until = 0.0
                 self.emit("command", text, self.save(seg))
+
+    def by_voice(self, seg, text):
+        """(이름 뒤의 말 또는 None, 이름이 끝난 위치)"""
+        t = clean(text)
+        word = (t.split() or [""])[0]
+        if t.replace(" ", "") in COMMON or word in COMMON:
+            return None, 0
+        likeness = max(similar(t.replace(" ", "")[:n], w) for w in self.names for n in (2, 3, 4)) if t.strip() else 0
+        if not self.mine.called(seg, likeness):
+            return None, 0
+        if len(seg) < self.mine.length() + 5600 + RATE * .8:      # 이름만 부른 길이
+            return "", 0
+        return " ".join(t.split()[1:]) if len(word) <= 5 else t.replace(" ", "")[3:], min(len(seg), 4000 + self.mine.length())
 
     @staticmethod
     def save(samples):

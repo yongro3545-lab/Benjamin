@@ -1,0 +1,20 @@
+# 자비스 저장소 안내 (GitHub Copilot, Codex, Claude Code 공용)
+
+Windows에서 돌아가는 개인 음성 비서다. 사용자는 한국어로 지시하고, 집 PC와 회사 PC가 이 저장소의 같은 프로그램을 쓴다.
+
+## 구조
+- `jarvis.pyw` 화면과 말 나누기, `panel.py` 대시보드, `features.py` 대시보드에 보이는 기능 목록
+- `core.py` 업무 실행·승인·AI 연결, `brain.py` Copilot/Codex/Claude 명령, `jarvis_mcp.py` Copilot이 자비스를 쓰는 연결부
+- `wake.py` 이름 듣기, `myvoice.py` 내 목소리 등록, `mic.py` 마이크 점검
+- `pcinfo.py` 일정·메일·프로그램·하루 정리, `screen.py` 화면 글 읽기, `digest.py` 기한·요청 뽑기, `agenda.py` 일정과 알림
+- `builtin.json` 기본 업무, `tools.json` 사용자가 추가한 업무, `setup.pyw` 설치와 업데이트
+
+## 업무 추가하기
+1. 결과를 `print`하는 파이썬 파일을 만든다. `\f` 앞은 읽어 줄 말, 뒤는 대시보드에 보일 제목과 내용이다.
+2. `tools.json`에 `name, label, description, keywords, example, risk, command`를 적는다. 바꾸는 일이면 `risk`를 `write`로 둔다. 그러면 승인 버튼이 나온다. 메일처럼 남기면 안 되는 내용은 `private: true`로 둔다.
+
+## 지킬 것
+- 저장소는 공개다. 회사 이름, 고객 정보, 메일 내용, 주소, 인증 키를 넣지 않는다. 그런 값은 git에 올리지 않는 `settings.json`에만 둔다.
+- 메일을 보내거나 지우거나 읽음 표시를 바꾸는 기능, 비밀번호를 받는 기능은 넣지 않는다.
+- 외부 AI로 내용을 보내기 전에는 화면 승인을 거친다. 이 확인을 없애지 않는다.
+- 고친 뒤 `.venv\Scripts\python tests\test_basic.py`처럼 `tests` 폴더의 시험을 모두 돌리고, 기능을 바꿨으면 `VERSION`과 `README.md`를 고친다.

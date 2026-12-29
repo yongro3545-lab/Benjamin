@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QApplication, QFileIconProvider, QHBoxLayout, QLin
 import agenda
 import core as C
 from gesture import HandCamera
-import mic
+import panel
 import voice
 from voice import VOICES, Voice
 from wake import Ear, clean
@@ -767,8 +767,6 @@ class Hotkeys(QAbstractNativeEventFilter):
 # 말로 닫기, 멈추기 (띄어쓰기를 뺀 말 전체가 맞을 때만)
 OPEN = re.compile(r"(.{1,20}?)(?:을|를|좀)?\s*(?:켜|실행|열어|띄워|틀어)\s*(?:줘|주세요|해줘|해주세요|해|봐)?")
 HAND = re.compile(r"코파일럿\s*(?:창|앱)?(?:에게|한테|에|으로)?\s*(?:넘겨|전달해|물어\s*봐|물어보고)\s*(?:줘|주세요)?\s*(.+)")
-HELP = ("AI 없이 바로 할 수 있는 일입니다.\n일정 알려 줘, 일정 추가해 줘 내일 오후 2시 회의, 10분 뒤에 알려 줘.\n메일 확인해 줘, 프로그램 상태 알려 줘, 엑셀 켜져 있어, 작업 현황 알려 줘.\n"
-        "엑셀 열어 줘, 보고서 파일 찾아 줘, 메모해 줘, 메모 읽어 줘.\n컴퓨터 상태 알려 줘, 소리 줄여 줘, 화면 잠가 줘, 코파일럿 사용량 알려 줘, 마이크 점검해 줘.")
 CLOSE = re.compile(r"(이제|그만)?(숨어|숨겨|숨기기|들어가|닫아|닫기|닫어|사라져|잘가|대기해?|쉬어|됐어|종료해?|꺼져|고마워)(줘|주세요|요|도돼)?")
 STOP = re.compile(r"(이제)?(그만해?|조용히해?|멈춰|중지해?|취소해?|스톱)(줘|주세요|요)?")
 
@@ -791,7 +789,7 @@ class Hologram(QWidget):
         self.aim, self.aim_since, self.aim_done, self.cool = None, 0.0, False, 0.0
         self.ghost_before = True
         self.spoken, self.waiting, self.ear, self.ear_note = "", 0.0, None, ""
-        self.quiet_since, self.leaving, self.told_note = 0.0, 0.0, ""
+        self.quiet_since, self.leaving, self.told_note, self.told_new = 0.0, 0.0, "", ""
         voice.SPEAKING.update(settings["readings"])
         self.voice = Voice(BASE / "models" / "voice", settings["voice"]) if settings["speak"] and Voice.ready(BASE / "models" / "voice") else None
         self.build_controls()
@@ -806,7 +804,7 @@ class Hologram(QWidget):
         QTimer(self, timeout=lambda: setattr(self.scene, "status", pc_status()), interval=4000).start()
         if settings["wake"] is not None:
             self.set_ear(settings["wake"], False)
-        self.panel = None
+        self.panel, self.briefed = None, ""
         QTimer(self, timeout=self.remind, interval=5000).start()
 
     # ── 조작부 ──
@@ -930,7 +928,16 @@ class Hologram(QWidget):
         meeting = any(k in t for k in ("일정", "스케줄", "회의", "미팅", "약속"))
         if any(k in t for k in ("할수있는일", "할수있는거", "할수있는게", "뭐할수있", "도움말", "명령어알려")):
             self.scene.set_state("done", "할 수 있는 일")
-            self.say(HELP)
+            self.board(0)
+            self.say("화면에 할 수 있는 일을 띄웠습니다. 눌러서 바로 해 보실 수 있습니다.")
+        elif re.fullmatch(r"(자비스|벤자민)?대시보드(를|좀)?(열어|보여|띄워|켜)?(줘|주세요)?", t):
+            self.board(0)
+            self.scene.set_state("done", "대시보드")
+        elif re.search(r"(AI|에이아이|인공지능|코파일럿)(로|으로).{0,3}(정리|요약)", t, re.I) and self.panel and self.panel.rep.toPlainText():
+            self.panel.organize()
+        elif re.fullmatch(r"(자비스|프로그램|벤자민)?(를|을)?업데이트(를|좀)?(해|시작해|받아)?(줘|주세요)?", t):
+            self.board(5)
+            self.panel.update_now()
         elif "마이크" in t and any(k in t for k in ("점검", "확인", "설정", "테스트", "맞추", "맞춰")):
             self.open_mic()
         elif re.search(r"(일정|스케줄|알림).{0,4}(취소|지워|삭제)", t):
@@ -985,6 +992,14 @@ class Hologram(QWidget):
                 self.open_path(found[0])
             else:
                 self.show_files(found, f"'{word}' {len(found)}개" if word else f"바탕화면 {len(files)}개")
+        elif (m := OPEN.fullmatch(text.strip())) and (site := self.site(m[1])) is not None:
+            if site:
+                os.startfile(site) if WINDOWS else None
+                self.scene.set_state("done", "열었습니다")
+                self.say(f"{m[1].strip()}, 열었습니다. 내용을 정리하려면 '화면 정리해 줘'라고 말씀해 주세요.")
+            else:
+                self.board(3)
+                self.say("아직 주소가 없습니다. 화면에 주소를 한 번만 등록해 주세요.")
         elif (m := OPEN.fullmatch(text.strip())) and "현황판" not in t and (app := find_app(m[1])):
             try:
                 os.startfile(app)
@@ -1012,17 +1027,53 @@ class Hologram(QWidget):
         return C.brain.hand_over(text, work)
 
     def open_mic(self):
-        """마이크 점검 창. 이름을 다르게 듣는 까닭을 직접 보고 고친다"""
+        """마이크 점검. 이름을 다르게 듣는 까닭을 직접 보고 고친다"""
         if self.ear is None:
             self.set_ear(bool(self.s["wake"]), False)
-        self.sleep()
-        self.panel = mic.window(self, C.save_settings)
-        self.panel.show()
-        self.panel.activateWindow()
+        self.board(2)
+
+    def board(self, page):
+        if self.panel is None:
+            self.panel = panel.Panel(self)
+        self.panel.open(page)
+
+    def site(self, name):
+        """등록한 주소. 주소를 쓰는 이름이 아니면 None"""
+        n = name.replace(" ", "").lower().replace("이피", "ep")
+        for k, url in self.s["sites"].items():
+            if n == k.replace(" ", "").lower():
+                return url
+        return None
+
+    def restart(self):
+        import subprocess
+        subprocess.Popen([sys.executable, str(BASE / "jarvis.pyw"), "--wait", "--board"], cwd=BASE)
+        QApplication.instance().quit()
+
+    def new_version(self):
+        """하루 몇 번 새 버전을 확인한다. 허용했으면 쉬고 있을 때 스스로 바꾼다"""
+        if self.panel is None:
+            self.panel = panel.Panel(self)
+
+        def then():
+            if not self.panel.is_old():
+                return
+            if self.s["auto_update"] and not self.isVisible() and not self.panel.isVisible() and not self.core.busy.locked():
+                self.panel.update_now()
+            elif self.told_new != self.panel.newest:
+                self.told_new = self.panel.newest
+                QApplication.instance()._tray[0].showMessage("자비스 새 버전", f"{self.panel.newest} 버전이 있습니다. '벤자민, 업데이트해 줘'라고 말씀하시거나 대시보드에서 누르세요.", QSystemTrayIcon.Information, 8000)
+        self.panel.look_new(then=then)
 
     def remind(self):
         """시간이 된 일정과 알림을 나타나서 말해 준다. 다른 일을 하는 중이면 끝난 뒤에 알린다"""
         if self.confirm or self.core.busy.locked() or self.waiting or (self.voice and self.voice.speaking):
+            return
+        now = agenda.dt.datetime.now()
+        if self.s["brief_at"] == f"{now:%H:%M}" and self.briefed != f"{now:%m%d}" and now.weekday() < 5:
+            self.briefed = f"{now:%m%d}"
+            self.appear()
+            self.command("아침 브리핑 해 줘")
             return
         rows = agenda.due()
         if rows:
@@ -1513,8 +1564,14 @@ class Hologram(QWidget):
             s.set_state(*d)
         elif kind == "heard":
             self.note(d, me=True)
+        elif kind == "report":
+            if self.panel is None:
+                self.panel = panel.Panel(self)
+            self.panel.report(*d)
         elif kind == "answer":
             self.close_files()
+            if self.panel and self.panel.isVisible():
+                self.panel.told(d)
             self.say(d)
             if self.core.ok:
                 s.celebrate()
@@ -1613,8 +1670,8 @@ def tray(app, w):
     cam = menu.addAction("카메라 손동작", lambda: w.set_camera(not w.scene.camera))
     cam.setCheckable(True)
     cam.setEnabled(w.s["camera_allowed"])
-    menu.addAction("마이크 점검 · 벤자민 발음 맞추기", w.open_mic)
-    menu.addAction("할 수 있는 일", lambda: (w.appear(), w.local("할 수 있는 일")))
+    menu.addAction("자비스 대시보드", lambda: w.board(0))
+    menu.addAction("마이크 점검 · 내 목소리 등록", w.open_mic)
     ear = menu.addAction("늘 이름을 듣기 (끄면 단축키 때만)", lambda: w.set_ear(not w.s["wake"]))
     ear.setCheckable(True)
     boot = menu.addAction("Windows 시작 때 대기", lambda: autostart(not autostart()))
@@ -1630,6 +1687,9 @@ def tray(app, w):
     app._share = QTimer()                                  # 다른 PC의 기록을 5분마다 받는다
     app._share.timeout.connect(lambda: w.core.shared() and w.core.share("sync"))
     app._share.start(300_000)
+    app._new = QTimer()
+    app._new.timeout.connect(lambda: (app._new.setInterval(4 * 3600_000), w.new_version()))
+    app._new.start(90_000)
     heard = menu.addMenu("최근에 들은 말")                  # 불러도 대답이 없을 때 까닭을 본다
 
     def fill():
@@ -1656,12 +1716,14 @@ def tray(app, w):
                                       [a.setChecked(n == w.s["agent"]) for n, a in minds.items()],
                                       icon.setToolTip("자비스 · " + (w.ear_note or ("부르면 나타납니다" if w.ear and w.s["wake"] else "Ctrl+Alt+Space 로 말하기")))))
     icon.setContextMenu(menu)
-    icon.activated.connect(lambda r: w.hotkey(1) if r == QSystemTrayIcon.Trigger else None)
+    icon.activated.connect(lambda r: w.board(0) if r == QSystemTrayIcon.Trigger else None)
     icon.show()
     app._tray = (icon, menu)
 
 
 def main():
+    if "--wait" in sys.argv:                               # 업데이트 뒤 다시 켤 때: 앞의 자비스가 닫히기를 기다린다
+        time.sleep(3)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     box = []
@@ -1679,6 +1741,8 @@ def main():
     tray(app, w)
     app.aboutToQuit.connect(w.shutdown)
     box.append(w)
+    if "--board" in sys.argv or "--mic" in sys.argv:
+        QTimer.singleShot(800, lambda: w.board(2 if "--mic" in sys.argv else 0))
     if "--show" in sys.argv:
         w.appear()
     else:

@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
-"""AI 없이 이 PC의 상태를 읽어 말해 준다. 읽기만 하고, 아무것도 바꾸거나 보내지 않는다.
+r"""AI 없이 이 PC의 상태를 읽어 말해 준다. 읽기만 하고, 아무것도 바꾸거나 보내지 않는다.
 
-python pcinfo.py apps [이름] | work | schedule [언제] | mail | usage"""
+python pcinfo.py apps [이름] | work | schedule [언제] | mail [찾을 말] | look [창 이름] | brief | day | usage
+
+\f 앞은 읽어 줄 말, 뒤는 대시보드에 보여 줄 자세한 내용이다."""
 import ctypes
 import datetime as dt
 import json
@@ -29,8 +31,8 @@ def nice(exe):
 
 
 # ── 창과 프로그램 ──
-def windows():
-    """화면에 있는 창: [(실행 파일 이름, 제목, 응답 없음, pid)]"""
+def _windows():
+    """앞에 있는 순서대로 화면의 창: [(창 번호, 실행 파일 이름, 제목, 응답 없음, pid)]"""
     from ctypes import wintypes as w
     u, k, d = ctypes.windll.user32, ctypes.windll.kernel32, ctypes.windll.dwmapi
     k.OpenProcess.restype = w.HANDLE
@@ -56,10 +58,18 @@ def windows():
                 exe = Path(path.value).stem
             k.CloseHandle(w.HANDLE(p))
         if exe.lower() not in ("applicationframehost", "textinputhost", "shellexperiencehost", "") and buf.value != "Program Manager":
-            out.append((exe, buf.value, bool(u.IsHungAppWindow(h)), pid.value))
+            out.append((h, exe, buf.value, bool(u.IsHungAppWindow(h)), pid.value))
         return True
     u.EnumWindows(each, 0)
     return out
+
+
+def windows():
+    return [x[1:] for x in _windows()]
+
+
+def handles():
+    return [x[:3] for x in _windows()]
 
 
 def processes():
@@ -245,17 +255,149 @@ def schedule(text=""):
     return "\n".join(out + ([note] if note else []))
 
 
-def mail():
-    app, note = outlook()
-    if not app:
-        return "메일을 읽지 못했습니다. " + (note or "").replace("회사 일정도 함께 ", "")
-    items = app.GetNamespace("MAPI").GetDefaultFolder(6).Items.Restrict("[UnRead] = true")
+def inbox(app, unread=True, word="", days=0, limit=12):
+    """받은 편지함의 메일. 읽음 표시를 바꾸지 않는다"""
+    items = app.GetNamespace("MAPI").GetDefaultFolder(6).Items
     items.Sort("[ReceivedTime]", True)
-    n, out, it = items.Count, [], items.GetFirst()
-    while it is not None and len(out) < 5:
-        out.append(str(it.Subject or "제목 없음")[:60])
+    since = dt.datetime.combine(dt.date.today() - dt.timedelta(days=days), dt.time(0)) if not unread or word else None
+    if unread and not word:
+        items = items.Restrict("[UnRead] = true")
+        items.Sort("[ReceivedTime]", True)
+    out, it, word = [], items.GetFirst(), word.replace(" ", "").lower()
+    for _ in range(400):
+        if it is None or len(out) >= limit:
+            break
+        if getattr(it, "Class", 0) == 43:
+            at, who, subject = naive(it.ReceivedTime), str(it.SenderName or ""), str(it.Subject or "제목 없음")
+            if since and at < since:
+                break
+            if not word or word in (who + subject).replace(" ", "").lower():
+                out.append({"time": at, "from": who, "subject": subject, "body": str(it.Body or "")[:8000], "unread": bool(it.UnRead), "high": it.Importance == 2})
         it = items.GetNext()
-    return f"읽지 않은 메일은 {n}통입니다." + ("\n최근 것부터 " + "\n".join(out) if out else "")
+    return out
+
+
+def mail_words(text):
+    """찾는 사람이나 제목: '김부장 메일 찾아 줘' → 김부장"""
+    m = re.search(r"(.+?)\s*(?:한테서|에게서|이|가|께서)?\s*(?:온|보낸|관련)?\s*(?:된\s*)?(?:이?메일|편지)", text)
+    word = re.sub(r"(오늘|어제|안\s*읽은|읽지\s*않은|새로?|온|회사|내|최근|전체|이번\s*주|좀|혹시|지금)(?=\s|$)", " ", m[1]).strip() if m else ""
+    return " ".join(word.split())
+
+
+def mail(text=""):
+    """읽어 줄 말 \f 화면에 보여 줄 자세한 내용"""
+    import digest
+    app, _ = outlook()
+    t, word = text.replace(" ", ""), mail_words(text)
+    if not app:
+        return mail_screen(digest)
+    today = "오늘" in t
+    rows = inbox(app, not (word or today or "이번주" in t), word, 60 if word else 7 if "이번주" in t else 0, 20)
+    kind = f"'{word}' 메일" if word else "이번 주 메일" if "이번주" in t else "오늘 받은 메일" if today else "읽지 않은 메일"
+    if not rows:
+        return f"{kind}이 없습니다."
+    out, due, ask = [], 0, 0
+    for r in rows:
+        got = digest.pick(r["body"], 3)
+        due, ask = due + bool(got["기한"]), ask + bool(got["요청"])
+        r["rank"] = (not got["기한"], not r["high"], not got["요청"])
+        r["text"] = "\n".join([f"■ {'[중요] ' if r['high'] else ''}{r['subject']}", f"   {r['from']} · {r['time']:%m-%d %H:%M}{' · 안 읽음' if r['unread'] else ''}"] + digest.lines(got))
+    out = [r["text"] for r in sorted(rows, key=lambda r: r["rank"])]
+    say = f"{kind}은 {len(rows)}통입니다. 기한이 적힌 것이 {due}통, 요청이 있는 것이 {ask}통입니다. 자세한 내용은 화면에 정리했습니다."
+    return say + f"\f{kind} 정리\n" + "\n\n".join(out)
+
+
+def mail_screen(digest):
+    """클래식 아웃룩이 없을 때: 화면에 열어 둔 새 아웃룩이나 웹메일을 읽는다"""
+    import screen
+    title, text = screen.read(["olk"] + [k for k in (settings().get("sites") or {}) if "메일" in k] + ["받은 편지함", "받은편지함", "메일함", "메일", "mail", "outlook"])
+    if len(text) < 40:
+        return "열려 있는 메일함을 찾지 못했습니다. 클래식 아웃룩을 켜거나, EP 메일함을 화면에 띄운 뒤 다시 말씀해 주세요."
+    return page(title, text)
+
+
+def page(title, text):
+    import digest
+    got = digest.pick(text, 12)
+    n = {k: len(v) for k, v in got.items()}
+    body = digest.lines(got, "") if any(n[k] for k in ("기한", "요청", "회의")) else []
+    say = f"{short(title)} 화면을 읽었습니다. 기한 {n['기한']}건, 요청 {n['요청']}건, 회의 {n['회의']}건을 찾았습니다."
+    return say + f"\f{short(title)}\n" + ("\n".join(["찾은 것"] + body + ["", ""]) if body else "") + "읽은 글\n" + text
+
+
+def look(text=""):
+    """맨 앞의 창, 또는 말 속에 이름이 있는 창(EP 등)을 읽고 정리한다"""
+    import screen
+    t = text.replace(" ", "").lower()
+    names = [k for k in (settings().get("sites") or {}) if k.replace(" ", "").lower() in t] + (["EP"] if "이피" in t or "ep" in t else [])
+    title, body = screen.read(names)
+    if names and not body:
+        return f"{names[0]} 창이 열려 있지 않습니다. '{names[0]} 열어 줘'라고 하신 뒤 다시 말씀해 주세요."
+    if len(body) < 20:
+        return "이 창에서는 글을 읽지 못했습니다. 그림이나 보안 프로그램으로 보이는 화면은 읽을 수 없습니다."
+    return page(title, body)
+
+
+# ── 하루 ──
+def brief():
+    """아침 브리핑: 오늘 일정, 메일, 남은 일, 메모"""
+    said = [schedule("오늘").split("\n클래식")[0].split("\n새 아웃룩")[0]]
+    app, _ = outlook()
+    detail = []
+    if app:
+        m = mail().split("\f")
+        said.append(m[0].split(" 자세한")[0])
+        detail = m[1:]
+    said += [x for x in (todo_line(), memo_line()) if x]
+    return "\n".join(said) + ("\f" + detail[0] if detail else "")
+
+
+def todo_line():
+    try:
+        import share
+        if (share.ROOT / ".device").exists():
+            rows = share.open_todos(share.records())
+            return f"이어서 할 일은 {len(rows)}건입니다. " + ", ".join(r["title"] for r in rows[:3]) if rows else ""
+    except ImportError:
+        pass
+    return ""
+
+
+def memos(day=None):
+    try:
+        rows = (Path(os.environ.get("JARVIS_OUTPUT") or BASE / "output") / "memo.txt").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    return [r[18:] for r in rows if not day or r.startswith(day)]
+
+
+def memo_line():
+    rows = memos(f"{dt.date.today():%Y-%m-%d}")
+    return f"오늘 메모는 {len(rows)}건입니다. " + ", ".join(rows[-3:]) if rows else ""
+
+
+def day():
+    """오늘 한 일 초안: 연 파일, 일정, 메모, 깃 기록, 자비스가 한 작업"""
+    today = f"{dt.date.today():%Y-%m-%d}"
+    files, out = recent_files(), [f"{dt.date.today():%m월 %d일} 업무 정리 (초안)"]
+    part = lambda name, rows: out.extend(["", f"■ {name}"] + [f"- {r}" for r in rows]) if rows else None
+    part("일정", [f"{agenda.say_time(dt.datetime.fromisoformat(r['when']), r['timed'])} {r['title']}" for r in agenda.load() if r["when"].startswith(today)])
+    app, _ = outlook()
+    if app:
+        try:
+            start = dt.datetime.combine(dt.date.today(), dt.time(0))
+            part("회의", [f"{a:%H:%M} {s}" for a, _, s, _ in outlook_events(app, start, start + dt.timedelta(days=1))])
+        except Exception:
+            pass
+    part("작업한 파일", files[:20])
+    commits = []
+    for d in [x for x in (Path(settings().get("projects_root") or ".").iterdir() if settings().get("projects_root") else []) if (x / ".git").exists()]:
+        r = subprocess.run(["git", "log", "--since=midnight", "--format=%s"], cwd=d, capture_output=True, creationflags=0x08000000 if WINDOWS else 0)
+        commits += [f"{d.name}: {x}" for x in r.stdout.decode("utf-8", "replace").splitlines()[:5]]
+    part("프로그램 변경", commits)
+    part("메모", memos(today))
+    n = sum(1 for x in out if x.startswith("- "))
+    return (f"오늘 한 일 {n}건을 모아 초안을 만들었습니다. 화면에서 확인하고 복사해 쓰세요.\f" + "\n".join(out)) if n else "오늘 기록에서 모을 것이 없습니다."
 
 
 # ── AI 사용량 ──
@@ -288,4 +430,5 @@ def man(n):
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     what, rest = sys.argv[1], " ".join(sys.argv[2:])
-    print({"apps": lambda: apps(rest), "work": work, "schedule": lambda: schedule(rest), "mail": mail, "usage": usage}[what]())
+    print({"apps": lambda: apps(rest), "work": work, "schedule": lambda: schedule(rest), "mail": lambda: mail(rest), "usage": usage,
+           "look": lambda: look(rest), "brief": brief, "day": day}[what]())

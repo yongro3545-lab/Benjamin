@@ -127,6 +127,25 @@ class Setup:
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(data)
 
+    def update(self):
+        """새 프로그램을 받고, 필요한 부품이 달라졌으면 함께 설치한다"""
+        need = self.folder / "requirements.txt"
+        old = need.read_bytes() if need.exists() else b""
+        self.get_program()
+        if need.read_bytes() != old or not self.has_packages():
+            self.get_packages()
+
+    def register_mcp(self):
+        """Copilot 의 도구 목록에 자비스를 넣는다 (사용자 설정 ~/.copilot)"""
+        path = self.agent_path("copilot")
+        if not path:
+            raise RuntimeError("먼저 2번에서 Copilot CLI 를 설치해 주세요.")
+        subprocess.run([path, "mcp", "remove", "jarvis"], capture_output=True, stdin=subprocess.DEVNULL, creationflags=HIDE)
+        r = subprocess.run([path, "mcp", "add", "jarvis", "--", str(self.python()), str(self.folder / "jarvis_mcp.py")], capture_output=True, stdin=subprocess.DEVNULL, creationflags=HIDE)
+        if r.returncode:
+            raise RuntimeError("등록하지 못했습니다. 회사의 MCP 정책을 확인해 주세요.\n" + (r.stdout + r.stderr).decode("utf-8", "replace").strip()[-300:])
+        self.log("등록했습니다. Copilot CLI 를 새로 열고 '자비스로 오늘 일정 확인해 줘'라고 해 보세요.")
+
     # ── 2 실행 환경 ──
     def make_venv(self):
         self.need("program")
@@ -500,7 +519,33 @@ def window():
     return root
 
 
+def do(name):
+    """자비스 대시보드가 맡기는 일. 진행 상황을 글로 내보낸다"""
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    s = Setup(first_folder(), lambda t: print(t, flush=True), lambda p: None)
+    try:
+        if name == "newest":
+            with urllib.request.urlopen(LATEST, timeout=15) as r:
+                print(r.read(40).decode().strip())
+        elif name == "update":
+            s.update()
+        elif name in AGENTS:
+            s.connect(name)
+        elif name == "company":
+            s.company_mode()
+        elif name == "mcp":
+            s.register_mcp()
+        else:
+            raise RuntimeError("모르는 작업입니다.")
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
+        print(e)
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
+    if "--do" in sys.argv:
+        sys.exit(do(sys.argv[sys.argv.index("--do") + 1]))
     if "--check" in sys.argv:
         for n, step in enumerate(Setup(first_folder()).steps(), 1):
             print(n, step[0], "=>", step[2]() or "아직")
