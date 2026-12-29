@@ -184,19 +184,43 @@ class Setup:
         except (OSError, subprocess.TimeoutExpired):
             return False
 
+    @staticmethod
+    def node():
+        try:
+            out = subprocess.run(["node", "-v"], capture_output=True, creationflags=HIDE).stdout.decode()
+            return int(re.match(r"v(\d+)", out)[1])
+        except (OSError, TypeError):
+            return 0
+
     def connect(self, kind):
         self.need("program")
         title = AGENTS[kind][0]
         if not self.agent_path(kind):
             npm = shutil.which("npm")
+            if kind == "copilot" and (not npm or self.node() < 22) and shutil.which("winget"):
+                self.log("GitHub Copilot CLI 설치 중 (winget)")
+                self.run(["winget", "install", "-e", "--id", "GitHub.Copilot", "--accept-source-agreements", "--accept-package-agreements"])
+                if not self.agent_path(kind):
+                    raise RuntimeError("설치했습니다. 이 창을 닫았다가 다시 연 뒤 Copilot 을 한 번 더 눌러 주세요.")
+                return self.connect(kind)
             if not npm:
                 webbrowser.open("https://nodejs.org/")
                 raise RuntimeError(f"{title} 설치에는 Node.js 가 필요합니다. 열린 페이지에서 설치한 뒤 다시 눌러 주세요.")
             self.log(f"{title} 설치 중")
             self.run([npm, "install", "-g", AGENTS[kind][1]])
-        if kind == "copilot":                             # 로그인 상태를 묻는 명령이 없어 로그인 창을 열어 준다
-            self.log("GitHub Copilot 로그인 창을 엽니다. 이미 로그인했다면 닫으셔도 됩니다.")
-            subprocess.Popen([self.agent_path(kind), "login"], creationflags=0x10 if WINDOWS else 0)
+        if kind == "copilot":                             # 로그인 상태를 묻는 명령이 없어 실제로 한 번 물어본다
+            self.need("program", "venv")
+            self.log("GitHub Copilot 에 한 번 물어 연결을 확인하는 중입니다. (크레딧을 조금 씁니다)")
+            r = subprocess.run([str(self.python()), str(self.folder / "brain.py"), "check", "copilot"], capture_output=True, stdin=subprocess.DEVNULL, creationflags=HIDE)
+            said = r.stdout.decode("utf-8", "replace").strip()
+            self.log(said)
+            if r.returncode and "로그인이 필요" in said:
+                self.log("로그인 창을 엽니다. 회사에서 Copilot 을 쓰는 계정으로 로그인한 뒤, 이 단추를 다시 눌러 주세요.")
+                subprocess.Popen([self.agent_path(kind), "login"], creationflags=0x10 if WINDOWS else 0)
+                return
+            if r.returncode:
+                self.settings(agent="handoff")
+                raise RuntimeError(said.splitlines()[0] + " 우선 말씀하신 내용을 Copilot 창으로 넘기는 방식으로 설정했습니다.")
         elif not self.agent_ready(kind):
             self.log(f"{title} 로그인 창을 엽니다. 로그인은 직접 해 주세요. 끝나면 이 단추를 다시 누르면 연결됩니다.")
             subprocess.Popen([self.agent_path(kind), *(["login"] if kind == "codex" else ["auth", "login"])], creationflags=0x10 if WINDOWS else 0)
@@ -229,7 +253,7 @@ class Setup:
         """회사 PC: 외부 AI 와 카메라를 끄고 Copilot 만 쓴다"""
         self.need("program")
         self.settings(agent="copilot", camera_allowed=False, projects_root="")
-        self.log("외부 AI(Claude, Codex)와 카메라를 껐습니다. 8단계에서 Copilot 을 연결하면 AI 를 쓸 수 있습니다.")
+        self.log("외부 AI(Claude, Codex)와 카메라를 껐습니다. 일정, 메일, 프로그램 상태 같은 기본 기능은 바로 쓸 수 있고, 8단계에서 Copilot 을 연결하면 자유로운 지시도 됩니다.")
 
     # ── 9 바로가기, 10 자동 시작 ──
     def desktop(self):
@@ -278,8 +302,8 @@ class Setup:
 
     def steps(self):
         """(이름, 설명, 완료 확인, 실행, 단추 이름, 자동 설치에 포함)"""
-        agent = lambda: {"auto": "자동 전환", "turn": "번갈아 쓰기", **{k: v[0] + " 연결됨" for k, v in AGENTS.items()}}.get(self.settings().get("agent", ""), "")
-        company = lambda: self.settings().get("agent") == "copilot" and self.settings().get("camera_allowed") is False and "적용됨"
+        agent = lambda: {"auto": "자동 전환", "turn": "번갈아 쓰기", "handoff": "Copilot 창으로 넘기기", **{k: v[0] + " 연결됨" for k, v in AGENTS.items()}}.get(self.settings().get("agent", ""), "")
+        company = lambda: self.settings().get("agent") in ("copilot", "handoff") and self.settings().get("camera_allowed") is False and "적용됨"
         return [
             ("프로그램 받기", "GitHub 에서 최신 자비스를 받습니다", lambda: self.has_program() and f"버전 {self.version() or '이전'}", self.get_program, "받기", True),
             ("실행 환경", "자비스 전용 Python 공간을 만듭니다", lambda: self.python().exists(), self.make_venv, "만들기", True),

@@ -7,3 +7,6 @@ __pycache__/
 backups/
 workspace/
 share/
+schedule.json
+schedule.tmp
+ai_usage.jsonl

@@ -36,7 +36,7 @@ DEFAULTS = {
     "terms": [], "readings": {},
     "speak": True, "opacity": 0.9, "size": 720,
     "camera_allowed": True, "camera_index": 0, "file_folder": "",
-    "wake": True, "wake_words": ["벤자민"], "voice": "M2", "hide_after": 12,
+    "wake": True, "wake_words": ["벤자민"], "wake_heard": [], "mic": "", "voice": "M2", "hide_after": 12,
     "agent": "", "projects_root": "", "agent_timeout": 600, "share_auto": True,
 }
 
@@ -60,11 +60,11 @@ def load_settings():
 
 
 def save_settings(s):
-    """화면에서 바꾼 값(목소리, 호출, AI 연결)만 저장한다. 손으로 고친 다른 설정은 건드리지 않는다"""
+    """화면에서 바꾼 값(목소리, 호출, 마이크, AI 연결)만 저장한다. 손으로 고친 다른 설정은 건드리지 않는다"""
     path = BASE / "settings.json"
     if path.exists():
         old = json.loads(path.read_text(encoding="utf-8-sig"))
-        old.update(wake=s["wake"], voice=s["voice"], agent=s["agent"])
+        old.update({k: s[k] for k in ("wake", "voice", "agent", "mic", "wake_heard")})
         path.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -177,7 +177,7 @@ class Core:
         if not names and self.s["agent"]:
             return self.ask_agent(text)
         if not names:
-            return "등록된 업무에서 찾지 못했습니다. 설치 대시보드에서 Claude Code 나 Codex 를 연결하면 자유로운 지시도 처리할 수 있습니다."
+            return "AI 가 연결되어 있지 않아 이 말은 처리하지 못했습니다. 일정, 메일, 프로그램 상태, 작업 현황, 메모, 알림은 바로 할 수 있습니다. '할 수 있는 일 알려 줘'라고 말씀해 보세요."
         if len(names) > 1:
             return "어느 업무인지 분명하지 않습니다: " + ", ".join(self.tools[n]["label"] for n in names)
         args = {}
@@ -227,9 +227,14 @@ class Core:
     def ask_agent(self, text):
         mode = self.s["agent"]
         if mode not in brain.NAMES and mode not in brain.MODES:
-            raise ValueError("settings.json 의 agent 는 auto, turn, claude, codex, copilot 또는 빈칸이어야 합니다.")
+            raise ValueError("settings.json 의 agent 는 auto, turn, claude, codex, copilot, handoff 또는 빈칸이어야 합니다.")
         work = BASE / "workspace"
         work.mkdir(exist_ok=True)
+        if mode == "handoff":
+            self.emit("copy", text)
+            answer = brain.hand_over(text, work)
+            self.ok = True
+            return answer
         folder = brain.choose_folder(text, self.s["projects_root"], work)
         self.emit("brief", "네, 확인해 보겠습니다.")
         past = "".join(f"\n사용자: {q}\n자비스: {a}" for q, a in self.history[-3:])
@@ -286,8 +291,10 @@ class Core:
         if self.stopped:
             return ""
         # 사용자의 말은 명령줄이 아니라 표준 입력으로 보낸다
+        trace = Path(tempfile.gettempdir()) / f"jarvis-{time.monotonic_ns()}.jsonl"
+        env = {**os.environ, "COPILOT_OTEL_FILE_EXPORTER_PATH": str(trace)} if kind == "copilot" else None
         self.proc = subprocess.Popen(brain.command(kind, write), cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, creationflags=0x08000000 if WINDOWS else 0)
+                                     stderr=subprocess.PIPE, env=env, creationflags=0x08000000 if WINDOWS else 0)
         try:
             out, err = self.proc.communicate(prompt.encode("utf-8"), timeout=self.s["agent_timeout"])
         except subprocess.TimeoutExpired:
@@ -302,6 +309,9 @@ class Core:
             tail = (text[-600:] + "\n" + decode(err)[-1200:]).strip()
             self.log("agent_error", agent=kind, code=code, error=tail[-600:])
             raise brain.trouble(kind, tail)
+        used = brain.spent(trace) if env else {}
+        with open(self.log_file.with_name("ai_usage.jsonl"), "a", encoding="utf-8") as f:      # 횟수와 토큰 수만 남긴다
+            f.write(json.dumps({"time": dt.datetime.now().isoformat(timespec="seconds"), "agent": brain.NAMES[kind], **used}, ensure_ascii=False) + "\n")
         return text
 
     # ── 업무 현황판 ──

@@ -25,5 +25,32 @@
     "name": "share_open", "label": "업무 현황판", "description": "현황판을 새로 받아 화면에 연다",
     "keywords": ["현황판"], "example": "현황판 열어 줘", "risk": "read",
     "command": ["{python}", "share.py", "open"]
+  },
+  {
+    "name": "schedule", "label": "일정 확인", "description": "오늘, 내일, 이번 주 일정을 읽는다",
+    "keywords": ["일정알려", "일정확인", "일정보여", "일정뭐", "일정있", "오늘일정", "내일일정", "모레일정", "이번주일정", "다음주일정", "스케줄", "회의몇시", "회의있", "약속있"], "example": "내일 일정 알려 줘", "risk": "read",
+    "command": ["{python}", "pcinfo.py", "schedule", "{text}"],
+    "args": [{"name": "text", "description": "말한 내용", "pattern": "[^\\r\\n]{1,200}", "extract": "(.+)"}]
+  },
+  {
+    "name": "mail", "label": "읽지 않은 메일", "description": "클래식 아웃룩의 읽지 않은 메일 제목을 읽는다",
+    "keywords": ["메일확인", "메일알려", "메일있", "메일왔", "안읽은메일"], "example": "메일 확인해 줘", "risk": "read",
+    "command": ["{python}", "pcinfo.py", "mail"]
+  },
+  {
+    "name": "apps", "label": "프로그램 상태", "description": "열린 프로그램과 응답 상태, 메모리와 CPU 를 읽는다",
+    "keywords": ["프로그램상태", "프로그램확인", "실행중인", "켜져있", "열려있", "떠있", "응답없"], "example": "프로그램 상태 알려 줘", "risk": "read",
+    "command": ["{python}", "pcinfo.py", "apps", "{text}"],
+    "args": [{"name": "text", "description": "말한 내용", "pattern": "[^\\r\\n]{1,200}", "extract": "(.+)"}]
+  },
+  {
+    "name": "work", "label": "작업 현황", "description": "열어 둔 문서와 오늘 연 파일, 저장하지 않은 변경을 읽는다",
+    "keywords": ["작업현황", "작업상황", "작업하고있", "작업중인", "뭐하고있었", "하던일", "하던작업"], "example": "작업 현황 알려 줘", "risk": "read",
+    "command": ["{python}", "pcinfo.py", "work"]
+  },
+  {
+    "name": "usage", "label": "AI 사용량", "description": "자비스가 쓴 AI 횟수와 토큰, Copilot 사용량 페이지",
+    "keywords": ["사용량", "토큰얼마", "토큰확인", "토큰알려", "크레딧"], "example": "코파일럿 사용량 알려 줘", "risk": "read",
+    "command": ["{python}", "pcinfo.py", "usage"]
   }
 ]

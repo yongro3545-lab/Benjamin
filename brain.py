@@ -5,6 +5,7 @@
 2) 사용자가 화면에서 승인하면 백업을 만든 뒤, 정해진 폴더 안에서만 쓰기를 허용해 다시 맡긴다.
 """
 import datetime as dt
+import json
 import os
 import re
 import shutil
@@ -16,7 +17,7 @@ from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
 NAMES = {"claude": "Claude Code", "codex": "Codex", "copilot": "GitHub Copilot"}      # 자동일 때 앞에서부터 쓴다
-MODES = {"auto": "자동 · Claude 먼저, 한도가 차면 Codex", "turn": "번갈아 쓰기"}
+MODES = {"auto": "자동 · Claude 먼저, 한도가 차면 Codex", "turn": "번갈아 쓰기", "handoff": "Copilot 창으로 넘기기 (CLI 를 못 쓸 때)"}
 SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", "models", "backups"}
 PRIVATE = re.compile(r"key|secret|password|token|비밀|인증", re.I)      # 이런 이름의 폴더는 AI 에게 맡기지 않는다
 BACKUP_LIMIT = 100_000_000
@@ -42,7 +43,8 @@ def find(kind):
     """설치된 명령의 위치. npm 전역 폴더가 PATH 에 없을 때도 찾는다"""
     path = shutil.which(kind)
     if not path and WINDOWS:
-        for p in (Path(os.environ.get("APPDATA", "")) / "npm" / f"{kind}.cmd", Path.home() / ".local" / "bin" / f"{kind}.exe"):
+        for p in (Path(os.environ.get("APPDATA", "")) / "npm" / f"{kind}.cmd", Path.home() / ".local" / "bin" / f"{kind}.exe",
+                  Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / f"{kind}.exe"):
             if p.exists():
                 return str(p)
     if path and WINDOWS and path.lower().endswith(".ps1"):
@@ -71,6 +73,10 @@ def trouble(kind, output, now=None):
             at = now.replace(hour=int(m[1]) % 12 + 12 * (m[3] == "pm"), minute=int(m[2] or 0), second=0, microsecond=0)
             until = at if at > now else at + dt.timedelta(days=1)
         return Down(f"{NAMES[kind]} 사용 한도가 찼습니다", until)
+    if re.search(r"polic(?:y|ies)|not enabled|disabled by|no (?:active )?(?:copilot )?(?:subscription|license|seat)|not (?:licensed|entitled)|access denied|\b403\b", low):
+        return Down(f"{NAMES[kind]} 이용이 막혀 있습니다. 회사의 Copilot 관리자에게 Copilot CLI 정책이 켜져 있는지 확인해 주세요" if kind == "copilot" else f"{NAMES[kind]} 이용이 막혀 있습니다", later(30))
+    if re.search(r"enotfound|econnrefused|econnreset|etimedout|certificate|proxy|fetch failed|network", low):
+        return Down(f"{NAMES[kind]}에 연결하지 못했습니다. 회사 네트워크(프록시, 인증서)를 확인해 주세요", later(5))
     if any(k in low for k in ("not logged in", "please run /login", "login", "401", "unauthorized", "no authentication", "authenticate")):
         return Down(f"{NAMES[kind]} 로그인이 필요합니다", later(10))
     return Down(f"{NAMES[kind]}가 답하지 못했습니다", later(3))
@@ -117,6 +123,49 @@ def command(kind, write):
     tools = "Read,Grep,Glob,Edit,Write" if write else "Read,Grep,Glob,WebSearch"
     return [exe, "-p", "--output-format", "text", "--strict-mcp-config", "--tools", tools, "--allowedTools", tools,
             "--permission-mode", "acceptEdits" if write else "default"]
+
+
+def spent(path):
+    """Copilot 이 남긴 사용 기록(OpenTelemetry)에서 토큰 수만 더한다. 읽은 뒤 지운다"""
+    total = {"in": 0, "out": 0}
+    try:
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            a = json.loads(line).get("attributes") or {}
+            if a.get("gen_ai.operation.name") == "chat":
+                total["in"] += int(a.get("gen_ai.usage.input_tokens") or 0)
+                total["out"] += int(a.get("gen_ai.usage.output_tokens") or 0)
+    except (OSError, ValueError, AttributeError):
+        pass
+    Path(path).unlink(missing_ok=True)
+    return total
+
+
+def hand_over(text, folder):
+    """Copilot CLI 를 쓸 수 없을 때: VS Code 채팅이나 Copilot 앱을 열어 준다. 답은 그 창에 나온다"""
+    code = shutil.which("code")
+    if code:
+        p = subprocess.Popen([code, "chat", "-m", "ask", "-"], cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=0x08000000 if WINDOWS else 0)
+        p.stdin.write(text.encode("utf-8"))
+        p.stdin.close()
+        return "VS Code 의 Copilot 채팅으로 넘겼습니다. 답은 그 창에서 확인해 주세요."
+    if WINDOWS:
+        try:
+            os.startfile("ghapp://chats")
+            return "Copilot 앱을 열고 말씀하신 내용을 복사해 두었습니다. 입력란에 붙여 넣어 주세요."
+        except OSError:
+            pass
+    raise ValueError("VS Code 나 Copilot 앱을 찾지 못했습니다. 말씀하신 내용은 복사해 두었습니다.")
+
+
+def check(kind):
+    """실제로 한 번 물어 연결을 확인한다. 회사 Copilot 은 이때 크레딧을 조금 쓴다"""
+    import tempfile
+    with tempfile.TemporaryDirectory() as t:
+        r = subprocess.run(command(kind, False), input="'연결되었습니다'라고만 답해.".encode("utf-8"), capture_output=True, cwd=t, timeout=120, creationflags=0x08000000 if WINDOWS else 0)
+    out = (r.stdout + b"\n" + r.stderr).decode("utf-8", "replace")
+    if r.returncode or not r.stdout.strip():
+        raise ValueError(f"{trouble(kind, out)}.\n{out.strip()[-400:]}")
 
 
 def choose_folder(text, root, default):
@@ -178,3 +227,13 @@ def kill_tree(proc):
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, creationflags=0x08000000)
         else:
             proc.kill()
+
+
+if __name__ == "__main__":                             # 설치 대시보드가 연결을 확인할 때: python brain.py check copilot
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    try:
+        check(sys.argv[2])
+        print("연결을 확인했습니다.")
+    except (ValueError, OSError, subprocess.TimeoutExpired) as e:
+        print(e)
+        sys.exit(1)

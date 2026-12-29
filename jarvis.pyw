@@ -21,8 +21,10 @@ from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QCursor, QFont, QFo
                            QPen, QPixmap, QPolygonF, QRadialGradient, QTransform)
 from PySide6.QtWidgets import QApplication, QFileIconProvider, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton, QSystemTrayIcon, QWidget
 
+import agenda
 import core as C
 from gesture import HandCamera
+import mic
 import voice
 from voice import VOICES, Voice
 from wake import Ear, clean
@@ -83,6 +85,38 @@ def desktop_files(settings):
         return sorted(items, key=lambda f: (not f.is_dir(), -f.stat().st_mtime))
     except OSError:
         return []
+
+
+def search_files(word, seconds=2.0):
+    """바탕화면, 문서, 다운로드 폴더에서 이름으로 찾는다"""
+    end, out, word = time.monotonic() + seconds, [], word.lower()
+    for place in (QStandardPaths.DesktopLocation, QStandardPaths.DocumentsLocation, QStandardPaths.DownloadLocation):
+        for base, dirs, names in os.walk(QStandardPaths.writableLocation(place)):
+            dirs[:] = [d for d in dirs if not d.startswith((".", "$")) and d not in ("node_modules", "__pycache__")]
+            if time.monotonic() > end:
+                return out
+            out += [Path(base) / n for n in names + dirs if word in n.replace(" ", "").lower() and not n.startswith("~$")
+                    and (n in dirs or Path(n).suffix.lower() in DOCS)]
+    return sorted(set(out), key=lambda f: -f.stat().st_mtime if f.exists() else 0)[:60]
+
+
+ALIAS = {"엑셀": "excel", "워드": "word", "파워포인트": "powerpoint", "피피티": "powerpoint", "아웃룩": "outlook", "팀즈": "teams", "크롬": "chrome", "엣지": "edge",
+         "웨일": "whale", "원노트": "onenote", "카카오톡": "카카오톡", "카톡": "카카오톡", "줌": "zoom", "코파일럿": "copilot", "비주얼스튜디오코드": "visualstudiocode"}
+BUILTIN = {"메모장": "notepad.exe", "계산기": "calc.exe", "탐색기": "explorer.exe", "그림판": "mspaint.exe", "설정": "ms-settings:", "작업관리자": "taskmgr.exe"}
+
+
+def find_app(name):
+    """시작 메뉴에서 프로그램을 찾는다. 이름이 정확한 것을 먼저 고른다"""
+    want = name.replace(" ", "").lower()
+    if want in BUILTIN:
+        return BUILTIN[want]
+    want, best = ALIAS.get(want, want), []
+    for base in (os.environ.get("APPDATA"), os.environ.get("PROGRAMDATA")):
+        for p in Path(base or ".", "Microsoft/Windows/Start Menu/Programs").rglob("*.lnk") if base else ():
+            stem = p.stem.replace(" ", "").lower()
+            if want in stem and not re.search(r"uninstall|제거|help|도움말", stem):
+                best.append((stem != want, len(stem), str(p)))
+    return min(best)[2] if best else None
 
 
 def geodesic(n):
@@ -731,6 +765,10 @@ class Hotkeys(QAbstractNativeEventFilter):
 
 
 # 말로 닫기, 멈추기 (띄어쓰기를 뺀 말 전체가 맞을 때만)
+OPEN = re.compile(r"(.{1,20}?)(?:을|를|좀)?\s*(?:켜|실행|열어|띄워|틀어)\s*(?:줘|주세요|해줘|해주세요|해|봐)?")
+HAND = re.compile(r"코파일럿\s*(?:창|앱)?(?:에게|한테|에|으로)?\s*(?:넘겨|전달해|물어\s*봐|물어보고)\s*(?:줘|주세요)?\s*(.+)")
+HELP = ("AI 없이 바로 할 수 있는 일입니다.\n일정 알려 줘, 일정 추가해 줘 내일 오후 2시 회의, 10분 뒤에 알려 줘.\n메일 확인해 줘, 프로그램 상태 알려 줘, 엑셀 켜져 있어, 작업 현황 알려 줘.\n"
+        "엑셀 열어 줘, 보고서 파일 찾아 줘, 메모해 줘, 메모 읽어 줘.\n컴퓨터 상태 알려 줘, 소리 줄여 줘, 화면 잠가 줘, 코파일럿 사용량 알려 줘, 마이크 점검해 줘.")
 CLOSE = re.compile(r"(이제|그만)?(숨어|숨겨|숨기기|들어가|닫아|닫기|닫어|사라져|잘가|대기해?|쉬어|됐어|종료해?|꺼져|고마워)(줘|주세요|요|도돼)?")
 STOP = re.compile(r"(이제)?(그만해?|조용히해?|멈춰|중지해?|취소해?|스톱)(줘|주세요|요)?")
 
@@ -753,7 +791,7 @@ class Hologram(QWidget):
         self.aim, self.aim_since, self.aim_done, self.cool = None, 0.0, False, 0.0
         self.ghost_before = True
         self.spoken, self.waiting, self.ear, self.ear_note = "", 0.0, None, ""
-        self.quiet_since, self.leaving = 0.0, 0.0
+        self.quiet_since, self.leaving, self.told_note = 0.0, 0.0, ""
         voice.SPEAKING.update(settings["readings"])
         self.voice = Voice(BASE / "models" / "voice", settings["voice"]) if settings["speak"] and Voice.ready(BASE / "models" / "voice") else None
         self.build_controls()
@@ -766,8 +804,10 @@ class Hologram(QWidget):
         self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.start()
         QTimer(self, timeout=lambda: setattr(self.scene, "status", pc_status()), interval=4000).start()
-        if settings["wake"]:
-            self.set_ear(True)
+        if settings["wake"] is not None:
+            self.set_ear(settings["wake"], False)
+        self.panel = None
+        QTimer(self, timeout=self.remind, interval=5000).start()
 
     # ── 조작부 ──
     def build_controls(self):
@@ -887,7 +927,32 @@ class Hologram(QWidget):
     def local(self, text):
         """화면에 관한 지시는 업무로 넘기지 않고 바로 처리한다"""
         t = text.replace(" ", "")
-        if "카메라" in t and any(k in t for k in ("켜", "꺼", "끄")):
+        meeting = any(k in t for k in ("일정", "스케줄", "회의", "미팅", "약속"))
+        if any(k in t for k in ("할수있는일", "할수있는거", "할수있는게", "뭐할수있", "도움말", "명령어알려")):
+            self.scene.set_state("done", "할 수 있는 일")
+            self.say(HELP)
+        elif "마이크" in t and any(k in t for k in ("점검", "확인", "설정", "테스트", "맞추", "맞춰")):
+            self.open_mic()
+        elif re.search(r"(일정|스케줄|알림).{0,4}(취소|지워|삭제)", t):
+            self.scene.set_state("done", "일정")
+            self.say(agenda.cancel_last())
+        elif re.search(r"(일정|스케줄).{0,3}(추가|등록|넣어|잡아|기록)", t):
+            self.scene.set_state("done", "일정")
+            self.say(agenda.add(text))
+        elif re.search(r"(뒤|후|이따|시|분|반)에?.{0,16}(알려|알람|깨워)", t) and "일정" not in t and agenda.read(text)[1]:
+            self.scene.set_state("done", "알림")
+            self.say(agenda.add(text, alarm=True))
+        elif re.search(r"(소리|볼륨|음량|음소거)", t) and re.search(r"(키워|올려|높여|크게|줄여|낮춰|작게|음소거)", t):
+            self.volume("mute" if "음소거" in t else "up" if re.search(r"(키워|올려|높여|크게)", t) else "down")
+        elif "화면" in t and re.search(r"(잠가|잠궈|잠금|잠그)", t):
+            if WINDOWS:
+                ctypes.windll.user32.LockWorkStation()
+        elif "복사" in t and "읽어" in t:
+            self.scene.set_state("done", "복사한 글")
+            self.say(QApplication.clipboard().text().strip()[:600] or "복사해 둔 글이 없습니다.")
+        elif m := HAND.fullmatch(text.strip()):
+            self.core.submit(self.hand_over, m[1])
+        elif "카메라" in t and any(k in t for k in ("켜", "꺼", "끄")):
             self.set_camera("켜" in t)
         elif CLOSE.fullmatch(t):
             self.sleep()
@@ -897,11 +962,11 @@ class Hologram(QWidget):
             self.scene.speaking = False
             self.core.stop()
             self.scene.set_state("idle", "무엇을 도와드릴까요?")
-        elif "몇시" in t or "며칠" in t or "무슨요일" in t:
+        elif ("몇시" in t or "며칠" in t or "무슨요일" in t) and not meeting:
             n = time.localtime()
             self.scene.set_state("done", "지금은")
             self.say(f"{n.tm_mon}월 {n.tm_mday}일 {'월화수목금토일'[n.tm_wday]}요일, {'오전' if n.tm_hour < 12 else '오후'} {n.tm_hour % 12 or 12}시 {n.tm_min}분입니다.")
-        elif "상태" in t and any(k in t for k in ("보여", "알려", "PC", "피씨", "pc", "컴퓨터")):
+        elif "상태" in t and not re.search(r"(프로그램|작업|코파일럿|연결)", t) and any(k in t for k in ("보여", "알려", "PC", "피씨", "pc", "컴퓨터")):
             mem, bat = pc_status()
             self.scene.want_status = True
             self.scene.set_state("done", "PC 상태")
@@ -915,14 +980,57 @@ class Hologram(QWidget):
         elif ("파일" in t or "폴더" in t) and any(k in t for k in ("보여", "목록", "찾아", "열어")):
             word = text.split("파일")[0].split("폴더")[0].replace("바탕화면", "").replace("내 ", "").replace(" ", "")
             files = desktop_files(self.s)
-            found = [f for f in files if word.lower() in f.stem.replace(" ", "").lower()] if word else files
+            found = search_files(word) if word and "찾아" in t else [f for f in files if word.lower() in f.stem.replace(" ", "").lower()] if word else files
             if word and len(found) == 1 and "열어" in t:
                 self.open_path(found[0])
             else:
                 self.show_files(found, f"'{word}' {len(found)}개" if word else f"바탕화면 {len(files)}개")
+        elif (m := OPEN.fullmatch(text.strip())) and "현황판" not in t and (app := find_app(m[1])):
+            try:
+                os.startfile(app)
+                self.scene.set_state("done", "프로그램을 열었습니다")
+                self.say(f"{m[1].strip()}, 열었습니다.")
+            except OSError:
+                self.scene.set_state("error", "열지 못했습니다")
+                self.say(f"{m[1].strip()}, 열지 못했습니다.")
         else:
             return False
         return True
+
+    def volume(self, way):
+        if WINDOWS:
+            key = {"mute": 0xAD, "down": 0xAE, "up": 0xAF}[way]
+            for _ in range(1 if way == "mute" else 5):       # 한 번에 10%
+                ctypes.windll.user32.keybd_event(key, 0, 0, 0)
+                ctypes.windll.user32.keybd_event(key, 0, 2, 0)
+        self.scene.set_state("done", {"mute": "음소거", "down": "소리를 줄였습니다", "up": "소리를 키웠습니다"}[way])
+
+    def hand_over(self, text):
+        self.events.put(("copy", text))
+        work = BASE / "workspace"
+        work.mkdir(exist_ok=True)
+        return C.brain.hand_over(text, work)
+
+    def open_mic(self):
+        """마이크 점검 창. 이름을 다르게 듣는 까닭을 직접 보고 고친다"""
+        if self.ear is None:
+            self.set_ear(bool(self.s["wake"]), False)
+        self.sleep()
+        self.panel = mic.window(self, C.save_settings)
+        self.panel.show()
+        self.panel.activateWindow()
+
+    def remind(self):
+        """시간이 된 일정과 알림을 나타나서 말해 준다. 다른 일을 하는 중이면 끝난 뒤에 알린다"""
+        if self.confirm or self.core.busy.locked() or self.waiting or (self.voice and self.voice.speaking):
+            return
+        rows = agenda.due()
+        if rows:
+            self.appear()
+            self.scene.celebrate()
+            self.scene.set_state("done", "알림")
+            self.say("\n".join((f"{r['title']} 시간입니다." if r["title"] != "알림" else "말씀하신 시간입니다.") if r["alarm"] else
+                               f"{agenda.say_time(agenda.dt.datetime.fromisoformat(r['when']))}, {r['title']} 일정이 있습니다." for r in rows))
 
     def show_files(self, files, title):
         s = self.scene
@@ -941,19 +1049,21 @@ class Hologram(QWidget):
             self.set_ghost(self.ghost_before)
 
     # ── 부르면 깨어나기 ──
-    def set_ear(self, on):
-        if self.ear:
-            self.ear.running = False
-            self.ear = None
-        if on and not Ear.ready(BASE / "models" / "ear"):
-            self.ear_note = "호출 모델이 없습니다. setup.bat 을 실행해 주세요."
-        elif on:
+    def set_ear(self, on, keep=True):
+        """on: 늘 이름을 듣는다. 끄면 단축키를 눌렀을 때만 마이크를 연다"""
+        self.s["wake"] = on
+        if keep:
+            C.save_settings(self.s)
+        if self.ear and self.ear.is_alive():
+            self.ear.on_demand = not on
+        elif not Ear.ready(BASE / "models" / "ear"):
+            self.ear, self.ear_note = None, "이름을 듣는 모델이 없습니다. 설치 대시보드 4단계를 설치해 주세요."
+        else:
             token = object()
             self.ear_token = token
-            self.ear = Ear(BASE / "models" / "ear", self.s["wake_words"], lambda *a: self.events.put(("ear", (token, *a))))
+            self.ear = Ear(BASE / "models" / "ear", self.s["wake_words"], lambda *a: self.events.put(("ear", (token, *a))),
+                           self.s["mic"], self.s["wake_heard"], not on)
             self.ear.start()
-        self.s["wake"] = on
-        C.save_settings(self.s)
 
     def appear(self):
         self.leaving, self.quiet_since = 0.0, time.monotonic()
@@ -1049,6 +1159,9 @@ class Hologram(QWidget):
                 self.drop(wav)
         else:
             self.ear_note = "" if text == "ready" else text
+            if self.ear_note and self.ear_note != self.told_note and hasattr(QApplication.instance(), "_tray"):
+                QApplication.instance()._tray[0].showMessage("자비스가 듣지 못하고 있습니다", self.ear_note, QSystemTrayIcon.Warning, 8000)
+            self.told_note = self.ear_note or self.told_note
 
     def set_voice(self, name):
         self.s["voice"] = name
@@ -1403,6 +1516,8 @@ class Hologram(QWidget):
             self.say(d)
             if self.core.ok:
                 s.celebrate()
+        elif kind == "copy":
+            QApplication.clipboard().setText(d)
         elif kind == "brief":
             if self.voice:
                 self.voice.say(d)
@@ -1496,7 +1611,9 @@ def tray(app, w):
     cam = menu.addAction("카메라 손동작", lambda: w.set_camera(not w.scene.camera))
     cam.setCheckable(True)
     cam.setEnabled(w.s["camera_allowed"])
-    ear = menu.addAction("이름을 부르면 나타나기", lambda: w.set_ear(not w.s["wake"]))
+    menu.addAction("마이크 점검 · 벤자민 발음 맞추기", w.open_mic)
+    menu.addAction("할 수 있는 일", lambda: (w.appear(), w.local("할 수 있는 일")))
+    ear = menu.addAction("늘 이름을 듣기 (끄면 단축키 때만)", lambda: w.set_ear(not w.s["wake"]))
     ear.setCheckable(True)
     boot = menu.addAction("Windows 시작 때 대기", lambda: autostart(not autostart()))
     boot.setCheckable(True)
@@ -1535,7 +1652,7 @@ def tray(app, w):
     menu.aboutToShow.connect(lambda: (ghost.setChecked(not w.ghost), show.setChecked(w.isVisible()), cam.setChecked(w.scene.camera),
                                       ear.setChecked(w.s["wake"]), boot.setChecked(autostart()), [a.setChecked(n == w.s["voice"]) for n, a in picks.items()],
                                       [a.setChecked(n == w.s["agent"]) for n, a in minds.items()],
-                                      icon.setToolTip("자비스 · " + (w.ear_note or ("부르면 나타납니다" if w.ear else "호출 꺼짐")))))
+                                      icon.setToolTip("자비스 · " + (w.ear_note or ("부르면 나타납니다" if w.ear and w.s["wake"] else "Ctrl+Alt+Space 로 말하기")))))
     icon.setContextMenu(menu)
     icon.activated.connect(lambda r: w.hotkey(1) if r == QSystemTrayIcon.Trigger else None)
     icon.show()

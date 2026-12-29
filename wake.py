@@ -36,8 +36,39 @@ def cost(a, b):
     return .5 if any(a in g and b in g for g in ("ㄱㄲㅋ", "ㄷㄸㅌ", "ㅂㅃㅍ", "ㅈㅉㅊ", "ㅅㅆ", "ㅓㅗ", "ㅜㅡ", "ㅐㅔㅖㅒ", "ㅣㅟㅢ")) else 1
 
 
-def match(text, names, threshold=.82):
-    """말의 앞부분에 이름이 있으면 그 뒤의 말을, 없으면 None 을 돌려준다"""
+def similar(a, b):
+    """두 말이 얼마나 비슷하게 들리는지 0~1"""
+    a, b = ([j for c in clean(t).replace(" ", "") if "가" <= c <= "힣" for j in jamo(c)] for t in (a, b))
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        last, row = row, [i]
+        for k, y in enumerate(b, 1):
+            row.append(min(last[k] + 1, row[k - 1] + 1, last[k - 1] + cost(x, y)))
+    return 1 - row[-1] / max(len(a), len(b), 1)
+
+
+# 이름과 닮은 흔한 말은 발음으로 기억하지 않는다
+COMMON = ("비타민", "반장님", "사장님", "과장님", "부장님", "주민", "국민", "시민", "재민", "안녕", "여보세요", "아니", "그래", "네네")
+
+
+def learn(heard, names, known=()):
+    """내 목소리가 어떻게 들리는지 배운다. (새로 기억할 발음, 너무 달라 뺀 말)"""
+    new, bad = [], []
+    for t in heard:
+        t = clean(t).replace(" ", "")
+        if match(t, names, heard=known) is not None or t in new or t in bad or not t:
+            continue
+        ok = 2 <= len(t) <= 5 and all("가" <= c <= "힣" for c in t) and t not in COMMON and max(similar(t, n) for n in names) >= .5
+        (new if ok else bad).append(t)
+    return new, bad
+
+
+def match(text, names, threshold=.82, heard=()):
+    """말의 앞부분에 이름이 있으면 그 뒤의 말을, 없으면 None 을 돌려준다. heard: 기억해 둔 내 발음"""
+    for h in heard:
+        m = re.match(r"\W*" + r"\s*".join(map(re.escape, h)) + r"(?:아|이)?(?:\W+|$)", clean(text))
+        if m:
+            return clean(text)[m.end():].strip()
     text = clean(text)
     syll = [(i, c) for i, c in enumerate(text) if "가" <= c <= "힣"]
     best = (0, None)
@@ -71,11 +102,13 @@ def match(text, names, threshold=.82):
 class Ear(threading.Thread):
     """마이크 → 말소리 구간 → 글자. emit("called", 이어 말한 지시, wav) / emit("command", 글자, wav) / emit("ear", 상태)"""
 
-    def __init__(self, folder, names, emit):
+    def __init__(self, folder, names, emit, device="", heard=(), on_demand=False):
         super().__init__(daemon=True)
         self.folder, self.names, self.emit = Path(folder), names, emit
         self.running, self.listen_until, self.mute_until = True, 0.0, 0.0
         self.engine = None
+        self.device, self.heard, self.on_demand, self.reopen = device, list(heard), on_demand, False      # on_demand: 단축키를 눌렀을 때만 마이크를 연다
+        self.level, self.loudest, self.blocks, self.testing, self.test_heard = 0.0, 0.0, 0, False, []
         self.recent = collections.deque(maxlen=8)      # 최근에 들은 말 (저장하지 않고 끄면 사라진다)
         self.past, self.first = np.zeros(0, np.float32), 0      # 말의 첫소리를 되찾기 위한 직전 소리
 
@@ -103,8 +136,13 @@ class Ear(threading.Thread):
         self.engine.decode_stream(s)
         return s.result.text.strip()
 
+    def start_test(self):
+        self.level, self.loudest, self.blocks, self.test_heard, self.testing = 0.0, 0.0, 0, [], True
+
     def feed(self, block, now=None):
         now = time.monotonic() if now is None else now
+        peak = float(np.abs(block).max())
+        self.level, self.loudest, self.blocks = max(peak, self.level * .85), max(self.loudest, peak), self.blocks + 1
         if now < self.mute_until:                      # 자비스가 말하는 동안에는 자기 목소리를 듣지 않는다
             self.vad.reset()
             self.past, self.first = np.zeros(0, np.float32), 0
@@ -124,7 +162,11 @@ class Ear(threading.Thread):
                 continue
             seg = seg * min(20.0, .3 / peak)
             text = self.text(seg)
-            rest = match(text, self.names)
+            rest = match(text, self.names, heard=self.heard)
+            if self.testing:                           # 점검하는 동안에는 깨어나지 않고 들은 말만 보여 준다
+                if text:
+                    self.test_heard.append((text, rest is not None))
+                continue
             if text:
                 self.recent.append((time.strftime("%H:%M:%S"), text, rest is not None or now < self.listen_until))
             if rest is not None:
@@ -150,20 +192,67 @@ class Ear(threading.Thread):
         except Exception as e:
             self.emit("ear", f"호출 기능을 켜지 못했습니다: {type(e).__name__} {e}", None)
             return
+        silent_told = False
         while self.running:
+            if not self.wanted():
+                time.sleep(.05)
+                continue
             q = queue.Queue(maxsize=100)
-
-            def put(data, *_):
-                try:
-                    q.put_nowait(data[:, 0].copy())
-                except queue.Full:
-                    pass
+            self.reopen, self.blocks, self.loudest = False, 0, 0.0
             try:
-                with sd.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=512, callback=put):
+                with self.stream(sd, q):
                     self.emit("ear", "ready", None)
-                    while self.running:
+                    while self.running and self.wanted() and not self.reopen:
                         self.feed(q.get(timeout=3))
-            except (queue.Empty, sd.PortAudioError, OSError):
-                if self.running:                       # 마이크가 빠졌거나 절전에서 돌아온 경우 다시 연결
-                    self.emit("ear", "마이크를 기다리는 중", None)
-                    time.sleep(4)
+                        if self.blocks == RATE // 512 * 20 and self.loudest == 0:      # 20초 동안 완전한 무음: 권한이나 장치 문제
+                            self.emit("ear", "마이크에서 소리가 전혀 들어오지 않습니다. '마이크 점검'을 열어 주세요", None)
+                            silent_told = True
+                        elif silent_told and self.loudest:
+                            self.emit("ear", "ready", None)
+                            silent_told = False
+            except (queue.Empty, sd.PortAudioError, OSError, ValueError):
+                if self.running and not self.reopen:   # 마이크가 빠졌거나 절전에서 돌아온 경우 다시 연결
+                    self.emit("ear", "마이크를 열지 못했습니다. '마이크 점검'에서 다른 마이크를 골라 주세요", None)
+                    self.refresh(sd)
+                    time.sleep(3)
+            self.vad.reset()
+            self.past, self.first = np.zeros(0, np.float32), 0
+
+    def wanted(self):
+        return not self.on_demand or self.testing or time.monotonic() < self.listen_until
+
+    @staticmethod
+    def refresh(sd):
+        """새로 꽂은 마이크가 보이도록 장치 목록을 다시 읽는다"""
+        try:
+            sd._terminate()
+            sd._initialize()
+        except Exception:
+            pass
+
+    def stream(self, sd, q):
+        """고른 마이크를 연다. 16kHz 를 못 여는 장치는 원래 속도로 열어 바꿔 듣는다"""
+        import mic
+        index = mic.find(self.device)
+
+        def put(rate):
+            left = [np.zeros(0, np.float32)]
+
+            def go(data, *_):
+                x = data.mean(axis=1) if data.shape[1] > 1 else data[:, 0].copy()
+                if rate != RATE:
+                    x = np.interp(np.arange(0, len(x), rate / RATE), np.arange(len(x)), x).astype(np.float32)
+                left[0] = np.concatenate([left[0], x])
+                while len(left[0]) >= 512:
+                    try:
+                        q.put_nowait(left[0][:512])
+                    except queue.Full:
+                        pass
+                    left[0] = left[0][512:]
+            return go
+        try:
+            return sd.InputStream(device=index, samplerate=RATE, channels=1, dtype="float32", blocksize=512, callback=put(RATE))
+        except (sd.PortAudioError, ValueError):
+            info = sd.query_devices(index, "input")
+            rate = int(info["default_samplerate"])
+            return sd.InputStream(device=index, samplerate=rate, channels=min(2, info["max_input_channels"]), dtype="float32", blocksize=rate * 512 // RATE, callback=put(rate))

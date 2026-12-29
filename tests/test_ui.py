@@ -32,7 +32,7 @@ for n in ("판매실적.xlsx", "회의록.docx", "위험.exe", "~$임시.docx", 
 
 class Test(unittest.TestCase):
     def setUp(self):
-        self.w = holo.Hologram({**core.DEFAULTS, "speak": False, "file_folder": str(DESK), "wake": False, "hide_after": 0}, TOOLS)
+        self.w = holo.Hologram({**core.DEFAULTS, "speak": False, "file_folder": str(DESK), "wake": None, "hide_after": 0}, TOOLS)
         self.w.core.log_file = TMP / "log.jsonl"
         self.w.show()
         self.w.move(0, 0)
@@ -175,6 +175,27 @@ class Test(unittest.TestCase):
 
     def fake_ear(self):
         self.w.ear = type("E", (), {"engine": 1, "running": True, "mute_until": 0.0, "listen_until": 0.0})()
+
+    def test_spoken_basics(self):
+        w, said = self.w, []
+        w.say = said.append
+        holo.agenda.FILE = TMP / "schedule.json"
+        for text, want in {"할 수 있는 일 알려줘": "AI 없이", "일정 추가해 줘 내일 오후 두 시 회의": "내일 오후 2시, 회의", "10분 뒤에 알려줘": "알려 드리겠습니다",
+                           "방금 일정 취소해 줘": "지웠습니다", "지금 몇 시야": "요일", "컴퓨터 상태 알려줘": ""}.items():
+            self.assertTrue(w.local(text), text)
+            self.assertIn(want, said[-1], text)
+        for text in ("내일 일정 알려줘", "내일 회의 몇 시야", "프로그램 상태 알려줘", "작업 상황 알려줘", "메일 확인해줘", "보고서 요약해 줘", "현황판 열어 줘", "없는프로그램이름 열어 줘"):
+            self.assertFalse(w.local(text), text)
+
+    def test_reminder_wakes(self):
+        w, said = self.w, []
+        holo.agenda.FILE = TMP / "remind.json"
+        holo.agenda.save([{"id": "1", "when": holo.agenda.dt.datetime.now().isoformat(), "timed": True, "title": "커피", "remind": holo.agenda.dt.datetime.now().isoformat(), "alarm": True}])
+        w.sleep()
+        w.say = said.append
+        w.remind()
+        self.assertTrue(w.isVisible())
+        self.assertEqual(said, ["커피 시간입니다."])
 
     def test_close_words(self):
         import re
