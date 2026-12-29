@@ -96,7 +96,16 @@ def match(text, names, threshold=.82, heard=()):
         tail = clean(name).replace(" ", "")[1:]
         if len(tail) >= 2 and (m := re.match(re.escape(tail) + r"(?:아|이)?(?:\s+|$)", text.strip())):
             return text.strip()[m.end():].strip()
+    for name in names:                                 # 다른 말 끝에 붙여 부른 경우: "저기 벤자민"
+        if re.search(r"(?:^|\s)" + r"\s*".join(map(re.escape, clean(name).replace(" ", ""))) + r"(?:아)?\s*$", text):
+            return ""
     return None
+
+
+def nearly(text, names):
+    """이름과 비슷하지만 확실하지 않은 짧은 말. 두 번 이어 들리면 부른 것으로 본다"""
+    t = clean(text).replace(" ", "")
+    return 2 <= len(t) <= 5 and t not in COMMON and max(similar(t, n) for n in names) >= .5
 
 
 class Ear(threading.Thread):
@@ -108,6 +117,7 @@ class Ear(threading.Thread):
         self.running, self.listen_until, self.mute_until = True, 0.0, 0.0
         self.engine = None
         self.device, self.heard, self.on_demand, self.reopen = device, list(heard), on_demand, False      # on_demand: 단축키를 눌렀을 때만 마이크를 연다
+        self.near = -99.0                              # 비슷한 말을 마지막으로 들은 때
         self.level, self.loudest, self.blocks, self.testing, self.test_heard = 0.0, 0.0, 0, False, []
         self.recent = collections.deque(maxlen=8)      # 최근에 들은 말 (저장하지 않고 끄면 사라진다)
         self.past, self.first = np.zeros(0, np.float32), 0      # 말의 첫소리를 되찾기 위한 직전 소리
@@ -167,6 +177,15 @@ class Ear(threading.Thread):
                 if text:
                     self.test_heard.append((text, rest is not None))
                 continue
+            close = rest is None and bool(text) and nearly(text, self.names)
+            if close:
+                if now - self.near < 12:               # 대답이 없어 다시 부른 것
+                    rest, close = "", False
+                self.near = now
+            if rest is not None:
+                self.near = -99.0
+            if rest is not None or close:              # 이름이거나 비슷한 말만 이 PC에 남긴다 (소리는 남기지 않는다)
+                self.emit("name", "알아들음" if rest is not None else "비슷함: " + text[:12], None)
             if text:
                 self.recent.append((time.strftime("%H:%M:%S"), text, rest is not None or now < self.listen_until))
             if rest is not None:

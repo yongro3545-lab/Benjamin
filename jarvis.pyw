@@ -1150,7 +1150,9 @@ class Hologram(QWidget):
             self.command(text)
 
     def on_ear(self, kind, text, wav):
-        if kind == "called":
+        if kind == "name":
+            self.core.log("name", heard=text, loud=round(self.ear.loudest, 3) if self.ear else 0)
+        elif kind == "called":
             self.called(text, wav)
         elif kind == "command":
             if self.waiting:
