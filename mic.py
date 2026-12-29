@@ -172,7 +172,7 @@ def window(w, save):
     def show():
         state = d.state
         said = ear.test_heard if ear else []
-        a, b = verdict(w.ear_note, state, bool(ear and ear.blocks), bool(ear and ear.blocks > 90 and ear.loudest == 0), ear.loudest if ear else 0, said)
+        a, b = verdict(w.ear_note, state, bool(ear and ear.blocks), bool(ear and ear.blocks > 90 and ear.loudest == 0), ear.loudest if ear and ear.blocks > 300 else 1, said)      # 10초쯤은 말하기를 기다린다
         head.setText(a)
         todo.setText(b)
         bar.setValue(int(min(1, (ear.level if ear else 0) * 4) * 100))
