@@ -1511,6 +1511,15 @@ def tray(app, w):
     app._share = QTimer()                                  # 다른 PC의 기록을 5분마다 받는다
     app._share.timeout.connect(lambda: w.core.shared() and w.core.share("sync"))
     app._share.start(300_000)
+    heard = menu.addMenu("최근에 들은 말")                  # 불러도 대답이 없을 때 까닭을 본다
+
+    def fill():
+        heard.clear()
+        for t, text, ok in reversed(w.ear.recent if w.ear else ()):
+            heard.addAction(f"{'✓' if ok else '–'} {t}  {text[:40]}").setEnabled(False)
+        if heard.isEmpty():
+            heard.addAction("아직 들은 말이 없습니다").setEnabled(False)
+    heard.aboutToShow.connect(fill)
     talk = menu.addMenu("목소리")
     picks = {}
     for name, (_, label, _) in VOICES.items():

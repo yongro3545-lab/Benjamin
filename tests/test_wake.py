@@ -17,6 +17,11 @@ class Test(unittest.TestCase):
             self.assertEqual(match(t, NAMES), "", t)
         self.assertEqual(match("벤잠이 업무 보고 폴더 열어줘", NAMES), "업무 보고 폴더 열어줘")
 
+    def test_first_sound_is_cut(self):
+        self.assertEqual([match(t, NAMES) for t in ("자민", "자민아", "자민 몇 시야")], ["", "", "몇 시야"])
+        for t in ("자민당 뉴스", "이자민", "어제 자민"):
+            self.assertIsNone(match(t, NAMES), t)
+
     def test_not_called(self):
         for t in ("비타민 좀 줘", "벤치마킹 자료", "주민 센터", "벤츠 자동차", "변재민 씨", "배 자민 했어", "반장님 안녕하세요", "글루 스카이", "",
                   "어제 회의에서 만난 사람이 벤자민입니다"):

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """이름을 부르면 깨어나는 귀. 소리는 이 PC 안에서만 처리하고, 부르지 않은 말은 저장하지 않는다."""
+import collections
 import queue
 import re
 import tempfile
@@ -12,7 +13,7 @@ import numpy as np
 
 RATE = 16000
 CHO, JUNG, JONG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ", "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ", " ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"
-ENGLISH = (("hey", "헤이"), ("jarvis", "자비스"), ("benjamin", "벤자민"))
+ENGLISH = (("hey", "헤이"), ("jarvis", "자비스"), ("benjamin", "벤자민"), ("ja mean", "자민"), ("jamin", "자민"), ("ja min", "자민"), ("자民", "자민"))
 
 
 def jamo(ch):
@@ -24,7 +25,7 @@ def clean(text):
     text = text.lower()
     for a, b in ENGLISH:
         text = re.sub("".join(f"{c}+" for c in a), b, text)
-    text = re.sub(r"^(\W*)(벤 ?잠이|벤 ?자민|벤 ?저민|벤자미\b)", r"\1벤자민", text)      # 자주 잘못 들리는 모양
+    text = re.sub(r"^(\W*)(벤 ?잠이|[벤앤은팬] ?자민|벤 ?저민|[벤앤]자미\b)", r"\1벤자민", text)      # 자주 잘못 들리는 모양
     return re.sub(r"[^가-힣a-z0-9 ]", " ", text)
 
 
@@ -57,7 +58,14 @@ def match(text, names, threshold=.82):
                 score = 1 - row[-1] / max(len(want), len(got))
                 if score > best[0]:
                     best = (score, text[part[-1][0] + 1:].strip())
-    return best[1] if best[0] >= threshold else None
+    short = len(re.sub(r"\W", "", text)) <= 3          # 이름만 부른 짧은 말은 조금 너그럽게
+    if best[0] >= (min(threshold, .74) if short else threshold):
+        return best[1]
+    for name in names:                                 # 첫소리가 잘려 "벤자민"이 "자민"으로 들린 경우
+        tail = clean(name).replace(" ", "")[1:]
+        if len(tail) >= 2 and (m := re.match(re.escape(tail) + r"(?:아|이)?(?:\s+|$)", text.strip())):
+            return text.strip()[m.end():].strip()
+    return None
 
 
 class Ear(threading.Thread):
@@ -68,6 +76,8 @@ class Ear(threading.Thread):
         self.folder, self.names, self.emit = Path(folder), names, emit
         self.running, self.listen_until, self.mute_until = True, 0.0, 0.0
         self.engine = None
+        self.recent = collections.deque(maxlen=8)      # 최근에 들은 말 (저장하지 않고 끄면 사라진다)
+        self.past, self.first = np.zeros(0, np.float32), 0      # 말의 첫소리를 되찾기 위한 직전 소리
 
     @staticmethod
     def ready(folder):
@@ -80,9 +90,9 @@ class Ear(threading.Thread):
         rec = S.OfflineRecognizer.from_sense_voice(model=f("model.int8.onnx"), tokens=f("tokens.txt"), language="ko", use_itn=False, num_threads=2)
         config = S.VadModelConfig()
         config.silero_vad.model = f("silero_vad.onnx")
-        config.silero_vad.threshold = .45
-        config.silero_vad.min_silence_duration = .45
-        config.silero_vad.min_speech_duration = .2
+        config.silero_vad.threshold = .3
+        config.silero_vad.min_silence_duration = .6
+        config.silero_vad.min_speech_duration = .1
         config.silero_vad.max_speech_duration = 14
         config.sample_rate = RATE
         self.engine, self.vad = rec, S.VoiceActivityDetector(config, buffer_size_in_seconds=30)
@@ -97,17 +107,26 @@ class Ear(threading.Thread):
         now = time.monotonic() if now is None else now
         if now < self.mute_until:                      # 자비스가 말하는 동안에는 자기 목소리를 듣지 않는다
             self.vad.reset()
+            self.past, self.first = np.zeros(0, np.float32), 0
             return
-        self.vad.accept_waveform(block)
+        self.vad.accept_waveform(np.tanh(block * 5))   # 작은 소리도 말소리로 알아채게 키운다 (판별에만 쓴다)
+        self.past = np.concatenate([self.past, block])
+        if len(self.past) > RATE * 24:
+            drop = len(self.past) - RATE * 18
+            self.past, self.first = self.past[drop:], self.first + drop
         while not self.vad.empty():
-            seg = np.array(self.vad.front.samples, dtype=np.float32)
+            seg, at = np.array(self.vad.front.samples, dtype=np.float32), self.vad.front.start - self.first
             self.vad.pop()
+            if at >= 0:                                # 원래 소리에서, 잘린 첫소리까지 0.35초 앞에서부터 꺼낸다
+                seg = self.past[max(0, at - 5600):at + len(seg)]
             peak = float(np.abs(seg).max())
             if peak < .004:
                 continue
             seg = seg * min(20.0, .3 / peak)
             text = self.text(seg)
             rest = match(text, self.names)
+            if text:
+                self.recent.append((time.strftime("%H:%M:%S"), text, rest is not None or now < self.listen_until))
             if rest is not None:
                 more = sum("가" <= c <= "힣" for c in rest) >= 2
                 self.emit("called", rest if more else "", self.save(seg) if more else None)
