@@ -14,6 +14,7 @@ TMP = Path(tempfile.mkdtemp())
 os.environ["JARVIS_OUTPUT"] = str(TMP / "out")
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+import numpy as np
 import core
 loader = importlib.machinery.SourceFileLoader("holo", str(ROOT / "jarvis.pyw"))
 holo = importlib.util.module_from_spec(importlib.util.spec_from_loader("holo", loader))
@@ -34,6 +35,7 @@ class Test(unittest.TestCase):
     def setUp(self):
         core.save_settings = lambda s: None
         holo.agenda.FILE = TMP / "schedule.json"
+        holo.agenda.FILE.unlink(missing_ok=True)
         self.w = holo.Hologram({**core.DEFAULTS, "speak": False, "file_folder": str(DESK), "wake": None, "hide_after": 0}, TOOLS)
         self.w.core.log_file = TMP / "log.jsonl"
         self.w.show()
@@ -205,6 +207,69 @@ class Test(unittest.TestCase):
         self.assertIn("주소", said[-1])
         p.close()
 
+    def hearing(self):
+        """실제 귀 대신 정해 준 글자를 들은 것으로 한다"""
+        w, ran, said = self.w, [], []
+        w.learner = holo.Learner(w.learner.phrases, tempfile.mkdtemp())
+        w.command = lambda t: ran.append(t) or True
+        w.local = lambda t: False
+        w.core.tools = core.load_tools()
+        w.say = said.append
+        return w, ran, said
+
+    def test_asks_then_learns(self):
+        w, ran, said = self.hearing()
+        sound = np.random.default_rng(1).normal(0, .1, 16000).astype(np.float32)
+        w.decide(["", "메릴 전니해 저"], sound)
+        self.assertEqual(ran, [])
+        self.assertIn("메일 정리해 줘", said[-1])
+        w.spoken_command("응", None)
+        self.assertEqual(ran, ["메일 정리해 줘"])
+        w.decide(["", "메릴 전니해 저"], None)                            # 배운 뒤에는 되묻지 않는다
+        self.assertEqual(ran, ["메일 정리해 줘"] * 2)
+
+    def test_no_means_no(self):
+        w, ran, said = self.hearing()
+        w.decide(["메릴 전니해 저"], None)
+        w.spoken_command("아니야", None)
+        self.assertEqual((ran, len(w.missed)), ([], 1))
+        w.decide(["메릴 전니해 저"], None)
+        self.assertNotIn("메일 정리해 줘", ran)
+        w.board(6)
+        w.panel.teach(w.missed[0], "메모 읽어 줘")
+        self.assertEqual(w.learner.guess(["메릴 전니해 저"])[0], "메모 읽어 줘")
+        w.panel.close()
+
+    def test_followup_takes_only_sure_words(self):
+        w, ran, said = self.hearing()
+        w.s["agent"] = "copilot"
+        w.strict = True
+        w.decide(["점심 먹으러 갈까요 우리"], None)
+        self.assertEqual((ran, said), ([], []))
+        w.decide(["점심 먹으러 갈까요 우리"], None)                        # 이름을 부르고 한 말이면 AI 에게 맡긴다
+        self.assertEqual(ran, ["점심 먹으러 갈까요 우리"])
+
+    def test_chain_and_routine(self):
+        w, ran, _ = self.hearing()
+        self.assertEqual(w.split("메일 정리하고 오늘 일정 알려 줘"), ["메일 정리 해 줘", "오늘 일정 알려 줘"])
+        self.assertEqual(w.split("메모해 줘 사과하고 배 사기"), ["메모해 줘 사과하고 배 사기"])
+        self.assertEqual(w.split("김부장님께 전화하고 밥 먹기"), ["김부장님께 전화하고 밥 먹기"])
+        w.scene.set_state("done", "")
+        w.routine({"name": "출근", "steps": ["가", "나", "다"]})
+        self.until(lambda: ran == ["가", "나", "다"])
+
+    def test_report_to_plan(self):
+        w = self.w
+        w.board(1)
+        w.panel.report("메일", "■ 자료\n   기한: 12월 31일까지 회신 부탁드립니다.")
+        w.say = lambda t: None
+        w.command("정리한 거 일정에 넣어 줘")
+        self.until(lambda: w.confirm)
+        self.assertEqual(holo.agenda.load(), [])                           # 승인 전에는 넣지 않는다
+        w.answer(True)
+        self.until(lambda: len(holo.agenda.load()) == 1)
+        w.panel.close()
+
     def test_every_listed_job_is_known(self):
         w, tools = self.w, core.load_tools()
         for _, items in holo.panel.features.GROUPS:
@@ -212,8 +277,10 @@ class Test(unittest.TestCase):
                 if need == "ai" or say in ("소리 줄여 줘", "엑셀 열어 줘", "보고서 파일 찾아 줘"):
                     continue
                 w.say = lambda t: None
-                keys = [n for n, x in tools.items() if any(k.replace(" ", "") in say.replace(" ", "") for k in x["keywords"])]
-                self.assertTrue(len(keys) == 1 or w.local(say), f"{name}: {keys}")
+                t = say.replace(" ", "")
+                score = sorted((sum(len(k) for k in x["keywords"] if k.replace(" ", "") in t), n) for n, x in tools.items())
+                w.queue = []
+                self.assertTrue(score[-1][0] > score[-2][0] or len(w.split(say)) > 1 or w.local(say) or "정리한 거" in say, f"{name}: {score[-2:]}")
         if w.panel:
             w.panel.close()
 

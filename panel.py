@@ -38,6 +38,9 @@ QPushButton#main:hover, QPushButton#main:focus { background: #FFD08A; }
 QLineEdit, QComboBox, QPlainTextEdit, QListWidget { background: #0B0F14; border: 1px solid #36424E; border-radius: 4px; padding: 7px; selection-background-color: #56616F; }
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border-color: #FFBE5A; }
 QComboBox QAbstractItemView { background: #19212A; }
+QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #8FA0B0; border-radius: 3px; background: #0B0F14; }
+QCheckBox::indicator:checked { background: #FFBE5A; border-color: #FFBE5A; }
+QCheckBox:focus { color: #FFD08A; }
 QProgressBar { background: #0B0F14; border: 1px solid #36424E; border-radius: 3px; height: 14px; }
 QProgressBar::chunk { background: #FFBE5A; }
 QScrollBar:vertical { background: transparent; width: 10px; } QScrollBar::handle:vertical { background: #36424E; border-radius: 5px; min-height: 30px; }
@@ -91,11 +94,12 @@ def permission():
 
 
 class Panel(QWidget):
-    PAGES = ("할 수 있는 일", "정리 결과", "마이크 · 내 목소리", "메일 · EP", "Copilot 연결", "집 · 회사 맞추기")
+    PAGES = ("할 수 있는 일", "정리 결과", "마이크 · 내 목소리", "메일 · EP", "Copilot 연결", "집 · 회사 맞추기", "내 발음 학습", "루틴 · 알림")
+    ORDER = (0, 1, 2, 6, 7, 3, 4, 5)
 
     def __init__(self, w):
         super().__init__(None)
-        self.w, self.proc = w, None
+        self.w, self.proc, self.lesson, self.reports = w, None, None, []
         self.setObjectName("root")
         self.setAttribute(Qt.WA_StyledBackground)
         self.setWindowTitle("자비스 대시보드")
@@ -115,18 +119,20 @@ class Panel(QWidget):
         head.setContentsMargins(16, 0, 0, 12)
         col.addWidget(head)
         self.stack, self.tabs = QStackedWidget(), []
-        for i, name in enumerate(self.PAGES):
+        self.tabs = [None] * len(self.PAGES)
+        for i in self.ORDER:
+            name = self.PAGES[i]
             b = QPushButton(name, checkable=True)
             b.clicked.connect(lambda _, i=i: self.go(i))
             col.addWidget(b)
-            self.tabs.append(b)
+            self.tabs[i] = b
         col.addStretch(1)
         self.foot = label("", 12, "#8796A5")
         self.foot.setContentsMargins(16, 0, 10, 0)
         col.addWidget(self.foot)
         out.addWidget(side)
         out.addWidget(self.stack, 1)
-        for make in (self.page_home, self.page_report, self.page_mic, self.page_mail, self.page_copilot, self.page_sync):
+        for make in (self.page_home, self.page_report, self.page_mic, self.page_mail, self.page_copilot, self.page_sync, self.page_learn, self.page_routine):
             page = QWidget(objectName="page")
             page.setAttribute(Qt.WA_StyledBackground)
             box = QVBoxLayout(page)
@@ -154,6 +160,9 @@ class Panel(QWidget):
                 self.again()
             elif i != 2:
                 ear.testing = False
+                self.lesson = None
+        if i == 6:
+            self.show_missed()
         self.check()
 
     def open(self, i=0):
@@ -306,17 +315,30 @@ class Panel(QWidget):
         self.rep = QPlainTextEdit(readOnly=True)
         self.rep.setMinimumHeight(430)
         self.wish = QLineEdit(placeholderText="AI에게 부탁할 것 (비우면 요점, 기한, 내가 할 일로 정리)  예: 답장 초안을 정중하게 써 줘")
+        self.old = QComboBox()                              # 앞서 정리한 것
+        self.old.activated.connect(lambda i: self.show_report(i))
+        self.old.hide()
         box.addWidget(self.rep_title)
+        box.addWidget(self.old)
         box.addWidget(self.rep, 1)
         box.addLayout(row(button("복사", lambda: QApplication.clipboard().setText(self.rep.toPlainText())), button("메일 다시 정리", lambda: self.use("메일 정리해 줘", True)),
                           button("맨 앞 화면 정리", lambda: self.use("화면 정리해 줘", True))))
+        box.addLayout(row(button("날짜를 일정에 넣기", lambda: self.w.core.submit(self.w.plan_report)), button("요청을 할 일로 넣기", lambda: self.w.core.submit(self.w.todo_report)),
+                          button("워드 파일로 저장", self.w.save_report)))
         box.addLayout(row(self.wish, button("AI로 정리", self.organize, True), stretch=False))
         box.addWidget(label("'AI로 정리'를 누르면 위 내용이 연결된 AI 서비스로 전송됩니다. 보내기 전에 승인 버튼이 한 번 더 나옵니다. 회사 메일은 회사 규정이 허용하는 AI로만 보내세요.", 12, "#8796A5"))
 
     def report(self, title, text):
-        self.rep_title.setText(title)
-        self.rep.setPlainText(text)
+        self.reports = [(title, text)] + self.reports[:7]
+        self.old.clear()
+        self.old.addItems([t for t, _ in self.reports])
+        self.old.setVisible(len(self.reports) > 1)
+        self.show_report(0)
         self.open(1)
+
+    def show_report(self, i):
+        self.rep_title.setText(self.reports[i][0])
+        self.rep.setPlainText(self.reports[i][1])
 
     def organize(self):
         text = self.rep.toPlainText().strip()
@@ -566,9 +588,197 @@ class Panel(QWidget):
                 self.sync.appendPlainText("업데이트하지 못했습니다. 위 내용을 확인해 주세요.")
         self.run("update", box=self.sync, done=done)
 
+    # ── 7 내 발음 학습 ──
+    def page_learn(self, box):
+        self.title(box, "내 발음 학습", "또박또박 말하지 않아도 됩니다. 평소 말투로 하세요. 자비스가 소리의 모양과 들린 글자를 기억해, 쓸수록 더 잘 알아듣습니다.")
+        self.l_state = label("", 14, "#FFD08A")
+        box.addWidget(self.l_state)
+        c = self.card(box, "1. 따라 말하기 (2분)", "큰 글씨로 나오는 말을 평소처럼 한 번씩 하면 됩니다. 두세 번 되풀이하면 더 정확해집니다. 이름은 부르지 않아도 됩니다.")
+        self.l_say, self.l_info = label("시작을 누르세요", 26, "#FFFFFF", True), label("", 13, "#A9B6C3")
+        self.l_bar = QProgressBar(textVisible=False, maximum=100)
+        c.addWidget(self.l_say)
+        c.addWidget(self.l_bar)
+        c.addWidget(self.l_info)
+        c.addLayout(row(button("시작", self.start_lesson, True), button("이 말 건너뛰기", lambda: self.next_say(True)), button("그만", self.stop_lesson)))
+        c = self.card(box, "2. 못 알아들은 말 가르치기", "최근에 못 알아들은 말입니다. 무슨 말이었는지 골라 주면 바로 배웁니다. 자비스를 끄면 목록은 사라집니다.")
+        self.l_missed = QVBoxLayout()
+        self.l_missed.setSpacing(6)
+        c.addLayout(self.l_missed)
+        c = self.card(box, "3. 정밀 귀", "뭉개진 발음도 더 잘 듣는 모델(약 940MB)을 받습니다. 모두 이 PC 안에서만 돌아가고, 메모리를 1~1.5GB 씁니다. 받은 뒤 자비스를 다시 켜면 적용됩니다.")
+        self.l_precise = label("", 13, wrap=False)
+        self.l_log = QPlainTextEdit(readOnly=True)
+        self.l_log.setFixedHeight(84)
+        c.addLayout(row(button("정밀 귀 받기", lambda: self.run("precise", box=self.l_log, done=lambda ok, _: ok and self.l_log.appendPlainText("받았습니다. '자비스 다시 켜기'를 눌러 주세요."))),
+                        button("자비스 다시 켜기", self.w.restart), self.l_precise))
+        c.addWidget(self.l_log)
+        for key, text in (("follow", "대답한 뒤 7초 동안은 이름을 부르지 않아도 이어서 듣기 (확실히 아는 말만 받습니다)"),
+                          ("keep_sounds", "내가 한 지시의 녹음을 이 PC의 training 폴더에 보관하기 (나중에 새 모델을 내 목소리로 시험할 때만 필요합니다. 회사에서는 끄세요)")):
+            b = QCheckBox(text)
+            b.setChecked(self.w.s[key])
+            b.toggled.connect(lambda on, key=key: self.save(**{key: on}))
+            box.addWidget(b)
+        box.addStretch(1)
+
+    LESSON = ["메일 정리해 줘", "오늘 일정 알려 줘", "아침 브리핑 해 줘", "할 일 알려 줘", "작업 현황 알려 줘", "화면 정리해 줘", "프로그램 상태 알려 줘", "오늘 한 일 정리해 줘", "메모 읽어 줘", "컴퓨터 상태 알려 줘", "소리 줄여 줘", "닫아 줘"]
+
+    def start_lesson(self):
+        ear = self.w.ear
+        if not ear or not ear.engine:
+            self.l_info.setText("듣는 기능이 아직 준비되지 않았습니다. 잠시 뒤 다시 눌러 주세요.")
+            return
+        ear.start_test()
+        self.lesson = {"i": 0, "n": 0, "good": 0, "seen": 0, "wait": False}
+        self.show_say()
+
+    def show_say(self):
+        x = self.lesson
+        self.l_say.setText(f"“{self.LESSON[x['i']]}”")
+        self.l_info.setText(f"{x['i'] + 1} / {len(self.LESSON)}   말해 주세요." + (f"   지금까지 {x['n']}번 중 {x['good']}번은 배우기 전에도 알아들었습니다." if x["n"] else ""))
+
+    def next_say(self, skip=False):
+        x = self.lesson
+        if not x or x["wait"]:
+            return
+        if skip and self.w.ear:
+            x["seen"] = len(self.w.ear.test_heard)
+        x["i"] += 1
+        if x["i"] >= len(self.LESSON):
+            self.stop_lesson(True)
+        else:
+            self.show_say()
+
+    def stop_lesson(self, done=False):
+        x, self.lesson = self.lesson, None
+        if self.w.ear:
+            self.w.ear.testing = False
+        self.l_bar.setValue(0)
+        self.l_say.setText("수고하셨습니다" if done else "시작을 누르세요")
+        if x and x["n"]:
+            self.l_info.setText(f"{x['n']}개를 배웠습니다. 배우기 전에는 {x['good']}개를 알아들었습니다. 한 번 더 하면 이 숫자가 얼마나 늘었는지 볼 수 있습니다.")
+        self.check()
+
+    def hear_lesson(self):
+        """따라 말한 소리를 하나씩 배운다. 배우기 전에 맞히는지도 함께 재서 실력을 보여 준다"""
+        x, ear = self.lesson, self.w.ear
+        self.l_bar.setValue(int(min(1, ear.level * 4) * 100))
+        if x["wait"] or len(ear.test_heard) <= x["seen"] or not ear.test_sounds:
+            return
+        x["wait"], x["seen"] = True, len(ear.test_heard)
+        text, sound, say = ear.test_heard[-1][0], ear.test_sounds[-1], self.LESSON[x["i"]]
+        self.l_info.setText("듣고 있습니다…")
+
+        def work():
+            better = ""
+            try:
+                better = ear.precise.text(sound) if ear.precise and ear.precise.engine else ""
+            except Exception:
+                pass
+            got, score = self.w.learner.guess([better, text], sound)
+            x["good"] += got == say and score >= .6
+            self.w.learner.learn(say, [better, text], sound)
+            x["n"] += 1
+            x["ready"] = True
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_missed(self):
+        while self.l_missed.count():
+            item = self.l_missed.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        rows = [m for m in reversed(self.w.missed) if not m["said"]]
+        if not rows:
+            self.l_missed.addWidget(label("지금은 없습니다. 자비스가 잘못 알아들으면 '아니야'라고 말해 주세요. 여기에 남습니다.", 13, "#8796A5"))
+        for m in rows[:6]:
+            box = QWidget()
+            pick = QComboBox()
+            pick.setEditable(True)
+            pick.addItems(self.w.learner.phrases)
+            first = m["maybe"] or (self.w.learner.guess(m["heard"], m["sound"])[0] if m["heard"] else "")
+            pick.setCurrentText(first)
+            r = row(label(f"{time.strftime('%H:%M', time.localtime(m['at']))}  '{(m['heard'] or ['(소리만)'])[0][:24]}'", 13, wrap=False), pick, button("이 말이었어요", lambda m=m, p=pick: self.teach(m, p.currentText())),
+                    button("지우기", lambda m=m: self.teach(m, "")))
+            r.setContentsMargins(0, 0, 0, 0)
+            box.setLayout(r)
+            self.l_missed.addWidget(box)
+
+    def teach(self, m, say):
+        m["said"] = say or "-"
+        if say in self.w.learner.phrases:
+            self.w.learner.learn(say, m["heard"], m["sound"])
+        self.show_missed()
+
+    # ── 8 루틴 · 알림 ──
+    def page_routine(self, box):
+        self.title(box, "루틴 · 알림", "여러 일을 한마디로 이어서 시킵니다. '메일 정리하고 일정 알려 줘'처럼 그 자리에서 이어 말해도 됩니다.")
+        c = self.card(box, "내 루틴", "이름을 정하고, 할 말을 한 줄에 하나씩 적으세요. '벤자민, 출근 루틴 시작'이라고 하면 순서대로 합니다. 시각을 적으면 평일 그때 스스로 시작합니다.")
+        self.r_rows = []
+        grid = QGridLayout()
+        grid.setSpacing(10)
+        for i in range(4):
+            r = (self.w.s["routines"] + [{"name": "", "steps": [], "at": ""}] * 4)[i]
+            name, at, steps = QLineEdit(r["name"], placeholderText="이름"), QLineEdit(r.get("at", ""), placeholderText="08:30"), QPlainTextEdit("\n".join(r["steps"]))
+            at.setFixedWidth(76)
+            steps.setFixedHeight(92)
+            steps.setPlaceholderText("할 일 알려 줘\n메일 정리해 줘")
+            f = QFrame(objectName="card")
+            v = QVBoxLayout(f)
+            v.addLayout(row(name, at, button("실행", lambda i=i: self.start_routine(i)), stretch=False))
+            v.addWidget(steps)
+            grid.addWidget(f, i // 2, i % 2)
+            self.r_rows.append((name, at, steps))
+        c.addLayout(grid)
+        self.r_info = label("", 13, "#FFD08A")
+        c.addLayout(row(button("루틴 저장", self.keep_routines, True), self.r_info))
+        c = self.card(box, "기다리는 메일이 오면 알려 주기", "보낸 사람이나 제목에 들어갈 말을 쉼표로 적으세요. 클래식 아웃룩이 켜져 있을 때 2~3분마다 확인합니다.")
+        self.r_mail = QLineEdit(self.w.s["watch_mail"], placeholderText="예: 김부장, 긴급, 결재")
+        self.r_mail.editingFinished.connect(lambda: self.save(watch_mail=self.r_mail.text().strip()))
+        c.addWidget(self.r_mail)
+        c = self.card(box, "폴더에 새 파일이 오면 알려 주기", "공유 폴더나 다운로드 폴더를 지켜봅니다.")
+        self.r_folder = QLineEdit(self.w.s["watch_folder"], readOnly=True, placeholderText="지켜보는 폴더 없음")
+        c.addLayout(row(self.r_folder, button("폴더 고르기", self.pick_folder), button("끄기", lambda: self.set_folder("")), stretch=False))
+        box.addStretch(1)
+
+    def keep_routines(self):
+        out, bad = [], []
+        for name, at, steps in self.r_rows:
+            lines = [x.strip() for x in steps.toPlainText().splitlines() if x.strip()]
+            t = at.text().strip()
+            m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", t)
+            if name.text().strip() and lines:
+                out.append({"name": name.text().strip()[:20], "steps": lines[:8], "at": f"{int(m[1]):02d}:{m[2]}" if m else ""})
+                bad += [name.text()] if t and not m else []
+        self.save(routines=out)
+        self.w.make_learner()
+        self.r_info.setText(f"{', '.join(bad)}의 시각은 08:30처럼 적어 주세요. 나머지는 저장했습니다." if bad else f"루틴 {len(out)}개를 저장했습니다.")
+
+    def start_routine(self, i):
+        self.keep_routines()
+        name = self.r_rows[i][0].text().strip()
+        for r in self.w.s["routines"]:
+            if r["name"] == name:
+                self.w.appear()
+                self.w.routine(r)
+
+    def pick_folder(self):
+        from PySide6.QtWidgets import QFileDialog
+        d = QFileDialog.getExistingDirectory(self, "지켜볼 폴더", self.w.s["watch_folder"])
+        if d:
+            self.set_folder(d)
+
+    def set_folder(self, d):
+        self.save(watch_folder=d)
+        self.w.files_seen = None
+        self.r_folder.setText(d)
+
     # ── 살아 있는 표시 ──
     def live(self):
         ear, i = self.w.ear, self.stack.currentIndex()
+        if i == 6 and self.lesson and ear:
+            if self.lesson.pop("ready", False):
+                self.lesson["wait"], self.lesson["seen"] = False, len(ear.test_heard)
+                self.next_say()
+            else:
+                self.hear_lesson()
         if i != 2:
             return
         said = ear.test_heard if ear else []
@@ -608,6 +818,11 @@ class Panel(QWidget):
                 ok, yes, no = ready.get(need, (True, "", ""))
                 x.setText(yes if ok else no)
                 x.setStyleSheet(f"font-size: 12px; color: {'#8FE3B4' if ok else '#FFD08A'};")
+        elif i == 6:
+            r, p = self.w.learner.report(), self.w.ear.precise if self.w.ear else None
+            self.l_state.setText((f"최근 7일 동안 {r['times']}번 말씀하셨고, {r['direct']:.0%}는 바로, {r['asked']:.0%}는 한 번 되물어 알아들었습니다. " if r["times"] else "아직 기록이 없습니다. ")
+                                 + f"배운 소리 {r['sounds']}개, 배운 발음 {r['words']}개.")
+            self.mark(self.l_precise, bool(p and p.engine) or None, "쓰는 중" if p and p.engine else "받음 · 다시 켜면 적용" if p and p.ready() else "아직 받지 않음")
         elif i == 4:
             mine = s["agent"] in ("copilot", "handoff")
             self.mark(self.p_company, (mine and not s["camera_allowed"]) or None, "적용됨" if mine and not s["camera_allowed"] else "집 PC 설정")

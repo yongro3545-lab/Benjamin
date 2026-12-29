@@ -142,12 +142,12 @@ def short(title):
 
 
 # ── 지금 하던 일 ──
-def recent_files():
+def recent_files(since=None):
     folder, today, out = Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Recent", dt.date.today(), []
     try:
         for p in folder.glob("*.lnk"):
             t = p.stat().st_mtime
-            if dt.date.fromtimestamp(t) == today and re.search(r"\.\w{2,5}$", p.stem):
+            if dt.date.fromtimestamp(t) >= (since or today) and re.search(r"\.\w{2,5}$", p.stem):
                 out.append((t, p.stem))
     except OSError:
         pass
@@ -348,7 +348,10 @@ def brief():
         m = mail().split("\f")
         said.append(m[0].split(" 자세한")[0])
         detail = m[1:]
-    said += [x for x in (todo_line(), memo_line()) if x]
+    import extra
+    rows = extra.todo_open()
+    mine = f"할 일은 {len(rows)}건입니다. " + ", ".join(r["title"] for r in rows[:3]) if rows else ""
+    said += [x for x in (mine, todo_line(), memo_line()) if x]
     return "\n".join(said) + ("\f" + detail[0] if detail else "")
 
 
@@ -363,12 +366,12 @@ def todo_line():
     return ""
 
 
-def memos(day=None):
+def memos(day=None, raw=False):
     try:
         rows = (Path(os.environ.get("JARVIS_OUTPUT") or BASE / "output") / "memo.txt").read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
-    return [r[18:] for r in rows if not day or r.startswith(day)]
+    return [r if raw else r[18:] for r in rows if not day or r.startswith(day)]
 
 
 def memo_line():

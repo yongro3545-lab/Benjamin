@@ -177,11 +177,10 @@ class Setup:
     def has(self, group, names):
         return all((self.folder / "models" / group / n).exists() for n in names)
 
-    def get_whisper(self):
+    def get_precise(self):
         self.need("program", "venv", "packages")
-        self.run([self.python(), "-m", "pip", "install", "--disable-pip-version-check", "--progress-bar", "off", "faster-whisper"])
-        self.log("정밀 받아쓰기 모델을 받는 중 (약 500MB)")
-        self.run([self.python(), "-c", "from faster_whisper import download_model; download_model('small', output_dir='models/whisper')"], cwd=self.folder)
+        self.log("더 정확하게 듣는 모델을 받는 중 (약 940MB)")
+        self.models("precise")
 
     # ── 8 AI 연결 ──
     def agent_path(self, kind):
@@ -330,7 +329,8 @@ class Setup:
             ("귀 · 벤자민 호출", "이름을 듣고 말을 알아듣는 모델, 설치 후 약 230MB", lambda: self.has("ear", EAR), lambda: self.models("ear"), "받기", True),
             ("목소리", "한국어 목소리 21가지, 설치 후 약 140MB", lambda: self.has("voice", VOICE), lambda: self.models("voice"), "받기", True),
             ("손동작 (선택)", "카메라로 폴더를 가리켜 여는 모델", lambda: self.has("", ("hand_landmarker.task",)), lambda: self.models("hand"), "받기", True),
-            ("정밀 받아쓰기 (선택)", "긴 문장을 더 정확히 받아씁니다, 약 500MB", lambda: self.has("whisper", ("model.bin",)), self.get_whisper, "받기", False),
+            ("정밀 귀 (권장)", "뭉개진 발음도 더 잘 듣습니다, 약 940MB. 메모리를 1~1.5GB 씁니다",
+             lambda: self.has("precise", ("decoder.int8.onnx", "encoder.int8.onnx", "conv_frontend.onnx", "tokenizer/vocab.json")), self.get_precise, "받기", True),
             ("AI 업무 비서 연결 (선택)", "둘 이상 연결하면 한도가 찰 때 이어받습니다. 대화와 읽은 파일은 해당 회사로 전송됩니다", agent,
              [(v[0].split()[0].replace("GitHub", "Copilot"), lambda k=k: self.connect(k)) for k, v in AGENTS.items()], "", False),
             ("바탕화면 바로가기", "더블클릭으로 자비스를 부릅니다", self.has_shortcut, self.make_shortcut, "만들기", True),
@@ -533,6 +533,8 @@ def do(name):
             s.connect(name)
         elif name == "company":
             s.company_mode()
+        elif name == "precise":
+            s.get_precise()
         elif name == "mcp":
             s.register_mcp()
         else:

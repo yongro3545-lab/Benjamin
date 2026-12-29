@@ -22,17 +22,17 @@
     "name": "share_todo",
     "label": "현황판에 할 일 남기기",
     "description": "다른 PC에서 이어서 할 일을 현황판에 올린다",
-    "keywords": ["인계해", "할일남겨", "할일추가", "회사에전달", "집에전달"],
+    "keywords": ["인계해", "회사에전달", "집에전달", "현황판에남겨"],
     "example": "인계해 줘 보고서 표 단위 확인",
     "risk": "write",
     "command": ["{python}", "share.py", "todo", "{text}"],
-    "args": [{"name": "text", "description": "할 일", "pattern": "[^\\r\\n]{1,200}", "extract": "(?:인계|할\\s*일\\s*(?:남겨|추가)|(?:회사|집)에\\s*전달)\\s*(?:해)?\\s*(?:줘)?\\s*(.+)"}]
+    "args": [{"name": "text", "description": "할 일", "pattern": "[^\\r\\n]{1,200}", "extract": "(?:인계|(?:회사|집)에\\s*전달|현황판에\\s*남겨)\\s*(?:해)?\\s*(?:줘)?\\s*(.+)"}]
   },
   {
     "name": "share_list",
     "label": "남은 일",
     "description": "현황판에 남은 일을 읽는다",
-    "keywords": ["남은일", "이어서할일"],
+    "keywords": ["남은일", "이어서할일", "현황판할일"],
     "example": "남은 일 알려 줘",
     "risk": "read",
     "command": ["{python}", "share.py", "todos"]
@@ -120,9 +120,76 @@
     "name": "day",
     "label": "오늘 한 일 정리",
     "description": "오늘 기록을 모아 업무일지 초안을 만든다",
-    "keywords": ["한일정리", "업무정리", "일일보고", "퇴근정리", "업무일지"],
+    "keywords": ["오늘한일", "한일정리", "업무정리", "일일보고", "퇴근정리", "업무일지"],
     "example": "오늘 한 일 정리해 줘",
     "risk": "read",
     "command": ["{python}", "pcinfo.py", "day"]
+  },
+  {
+    "name": "todo_add",
+    "label": "할 일 추가",
+    "description": "내 할 일 목록에 넣는다",
+    "keywords": ["할일추가", "할일에추가", "할일에넣", "할일넣어", "할일등록"],
+    "example": "할 일 추가해 줘 내일까지 견적서 확인",
+    "risk": "read",
+    "command": ["{python}", "extra.py", "todo_add", "{text}"],
+    "args": [{"name": "text", "description": "할 일", "pattern": "[^\r\n]{1,300}", "extract": "할\\s*일(?:에|로)?\\s*(?:추가|넣어|등록)\\s*(?:해)?\\s*(?:줘|주세요)?\\s*(.+)"}]
+  },
+  {
+    "name": "todo",
+    "label": "할 일",
+    "description": "남은 할 일을 읽는다",
+    "keywords": ["할일알려", "할일보여", "할일뭐", "할일목록", "할일확인", "할일읽어"],
+    "example": "할 일 알려 줘",
+    "risk": "read",
+    "command": ["{python}", "extra.py", "todo"]
+  },
+  {
+    "name": "todo_done",
+    "label": "할 일 끝내기",
+    "description": "할 일을 끝낸 것으로 표시한다",
+    "keywords": ["번끝났어", "번끝냈어", "번완료", "일끝났어", "일끝냈어", "할일완료"],
+    "example": "1번 끝났어",
+    "risk": "read",
+    "command": ["{python}", "extra.py", "todo_done", "{text}"],
+    "args": [{"name": "text", "description": "말한 내용", "pattern": "[^\r\n]{1,300}", "extract": "(.+)"}]
+  },
+  {
+    "name": "doc",
+    "label": "문서 정리",
+    "description": "문서를 읽고 기한과 요청을 뽑는다",
+    "keywords": ["파일읽고", "파일읽어", "파일정리해", "파일요약", "문서읽", "문서정리", "문서요약", "받은파일", "엑셀읽"],
+    "example": "방금 받은 파일 정리해 줘",
+    "risk": "read",
+    "private": true,
+    "command": ["{python}", "extra.py", "doc", "{text}"],
+    "args": [{"name": "text", "description": "말한 내용", "pattern": "[^\r\n]{1,300}", "extract": "(.+)"}]
+  },
+  {
+    "name": "tidy",
+    "label": "다운로드 폴더 정리",
+    "description": "다운로드 폴더의 파일을 종류별 폴더로 옮긴다 (지우지 않음, 오늘 받은 것은 그대로)",
+    "keywords": ["다운로드정리", "다운로드폴더정리"],
+    "example": "다운로드 폴더 정리해 줘",
+    "risk": "write",
+    "command": ["{python}", "extra.py", "tidy"]
+  },
+  {
+    "name": "tidy_undo",
+    "label": "폴더 정리 되돌리기",
+    "description": "옮긴 파일을 원래 자리로 돌려놓는다",
+    "keywords": ["정리되돌려", "정리취소", "폴더되돌려"],
+    "example": "정리 되돌려 줘",
+    "risk": "write",
+    "command": ["{python}", "extra.py", "tidy_undo"]
+  },
+  {
+    "name": "week",
+    "label": "이번 주 한 일 정리",
+    "description": "이번 주 기록을 모아 주간 업무 초안을 만든다",
+    "keywords": ["이번주한일", "주간정리", "주간보고", "주간업무", "한주정리"],
+    "example": "이번 주 한 일 정리해 줘",
+    "risk": "read",
+    "command": ["{python}", "extra.py", "week"]
   }
 ]

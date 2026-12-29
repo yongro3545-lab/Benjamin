@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """이름을 부르면 깨어나는 귀. 소리는 이 PC 안에서만 처리하고, 부르지 않은 말은 저장하지 않는다."""
 import collections
+import os
 import queue
 import re
 import tempfile
@@ -104,10 +105,47 @@ def match(text, names, threshold=.82, heard=()):
     return None
 
 
+def plain_text(text):
+    return clean(text).replace(" ", "")
+
+
 def nearly(text, names):
     """이름과 비슷하지만 확실하지 않은 짧은 말. 두 번 이어 들리면 부른 것으로 본다"""
     t = clean(text).replace(" ", "")
     return 2 <= len(t) <= 5 and t not in COMMON and max(similar(t, n) for n in names) >= .5
+
+
+class Precise:
+    """더 정확하게 듣는 두 번째 귀 (Qwen3-ASR 0.6B). 있으면 이름과 지시를 한 번 더 듣는다"""
+    NEED = ("conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx", "tokenizer/vocab.json", "tokenizer/merges.txt", "tokenizer/tokenizer_config.json")
+
+    def __init__(self, folder, words):
+        self.folder, self.words, self.engine, self.lock = Path(folder), words, None, threading.Lock()
+
+    def ready(self):
+        return all((self.folder / n).exists() for n in self.NEED)
+
+    def load(self):
+        with self.lock:
+            if self.engine is None and self.ready():
+                import sherpa_onnx as S
+                f = lambda n: str(self.folder / n)
+                self.engine = S.OfflineRecognizer.from_qwen3_asr(conv_frontend=f("conv_frontend.onnx"), encoder=f("encoder.int8.onnx"), decoder=f("decoder.int8.onnx"), tokenizer=f("tokenizer"),
+                                                                 num_threads=max(2, min(6, (os.cpu_count() or 4) // 2)), max_new_tokens=96, hotwords=",".join(self.words))
+        return self.engine is not None
+
+    def text(self, samples):
+        if not self.load():
+            return ""
+        peak = float(np.abs(samples).max())
+        if peak < .002:
+            return ""
+        with self.lock:
+            s = self.engine.create_stream()
+            s.accept_waveform(RATE, np.concatenate([np.zeros(3200, np.float32), samples * (.3 / peak), np.zeros(4800, np.float32)]).astype(np.float32))
+            self.engine.decode_stream(s)
+            t = s.result.text.strip()
+        return t if re.search("[가-힣0-9]", t) else ""
 
 
 class Ear(threading.Thread):
@@ -119,8 +157,11 @@ class Ear(threading.Thread):
         self.running, self.listen_until, self.mute_until = True, 0.0, 0.0
         self.engine = None
         self.device, self.heard, self.on_demand, self.reopen = device, list(heard), on_demand, False      # on_demand: 단축키를 눌렀을 때만 마이크를 연다
+        self.dictate = False                           # 받아쓰기: 이름 없이 하는 말도 모두 적는다
+        self.precise = None                            # 두 번째 귀 (Precise). 자비스 화면이 넣어 준다
         self.mine, self.test_sounds = MyVoice.load(), []      # 등록한 내 목소리, 점검 창에서 들은 소리(메모리에만 둔다)
         self.tape = None                               # 마이크 시험: 3초만 메모리에 담았다가 들려주고 버린다
+        self.last_call = None
         self.near = -99.0                              # 비슷한 말을 마지막으로 들은 때
         self.level, self.loudest, self.blocks, self.testing, self.test_heard = 0.0, 0.0, 0, False, []
         self.recent = collections.deque(maxlen=8)      # 최근에 들은 말 (저장하지 않고 끄면 사라진다)
@@ -179,10 +220,22 @@ class Ear(threading.Thread):
                 continue
             seg = seg * min(20.0, .3 / peak)
             text = self.text(seg)
+            if self.dictate:
+                if re.fullmatch(r"(벤자민)?받아쓰기(를)?(끝|그만|종료|멈춰|완료)(내|해|내줘|해줘)?", plain_text(text)):
+                    self.emit("dictate_end", "", None)
+                elif text:
+                    self.emit("dictate", text, self.save(seg))
+                continue
             rest = match(text, self.names, heard=self.heard)
             if rest is None and self.mine.names:       # 글자로는 달라도, 등록한 내 목소리로 부른 소리면 알아듣는다
                 rest, cut = self.by_voice(seg, text)
                 seg = seg[cut:]
+            whole = seg
+            if rest is None and self.doubt(seg, text) and self.precise and self.precise.engine:
+                again = self.precise.text(seg)         # 이름과 조금이라도 비슷하면 더 정확한 귀로 다시 듣는다
+                rest = match(again, self.names, heard=self.heard)
+                if rest is not None and rest:
+                    text = again
             if self.testing:                           # 점검하는 동안에는 깨어나지 않고 들은 말만 보여 준다
                 if text:
                     self.test_heard.append((text, rest is not None))
@@ -201,10 +254,20 @@ class Ear(threading.Thread):
                 self.recent.append((time.strftime("%H:%M:%S"), text, rest is not None or now < self.listen_until))
             if rest is not None:
                 more = sum("가" <= c <= "힣" for c in rest) >= 2
+                self.last_call = whole                 # 지시까지 잘 이어지면 이 소리도 내 목소리로 배운다
                 self.emit("called", rest if more else "", self.save(seg) if more else None)
             elif now < self.listen_until and text:
                 self.listen_until = 0.0
                 self.emit("command", text, self.save(seg))
+
+    def doubt(self, seg, text):
+        """이름일 수도 있는 말인지: 4초보다 짧고, 앞부분이 이름과 조금 비슷하거나 내 목소리 등록과 비슷할 때만"""
+        if len(seg) > RATE * 4.5 or time.monotonic() < self.listen_until:
+            return False
+        t = plain_text(text)
+        if t and max(similar(t[:n], w) for w in self.names for n in (2, 3, 4)) >= .34:
+            return True
+        return bool(self.mine.names) and self.mine.distance(seg)[0] <= self.mine.limit * 1.12
 
     def by_voice(self, seg, text):
         """(이름 뒤의 말 또는 None, 이름이 끝난 위치)"""

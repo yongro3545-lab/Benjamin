@@ -75,7 +75,10 @@ class MyVoice:
     def load(cls, file=None):
         try:
             with np.load(file or FILE) as z:
-                return cls([z[f"n{i}"] for i in range(int(z["count"]))], float(z["limit"]), z["mean"], z["std"])
+                names = [z[f"n{i}"] for i in range(int(z["count"]))]
+                usual = np.median([len(n) for n in names]) if names else 0
+                names = [n for n in names if usual * .62 <= len(n) <= usual * 1.5]      # 예전 버전이 넣은, 두 번 이어 부른 소리는 뺀다
+                return cls(names, float(z["limit"]), z["mean"], z["std"])
         except (OSError, KeyError, ValueError):
             return cls()
 
@@ -87,6 +90,9 @@ class MyVoice:
         """이름만 부른 소리들로 등록한다. 서로 너무 다른 것은 뺀다"""
         raw = [features(s)[0] for s in sounds]
         raw = [r for r in raw if 25 <= len(r) <= 160]
+        if raw:                                        # 이름을 두 번 이어 부른 것처럼 유난히 길거나 짧은 소리는 뺀다
+            usual = np.median([len(r) for r in raw])
+            raw = [r for r in raw if usual * .62 <= len(r) <= usual * 1.5]
         if len(raw) < NEED:
             raise ValueError(f"이름만 짧게 {NEED}번 이상 불러 주세요. 지금은 {len(raw)}번입니다.")
         every = np.vstack(raw)
@@ -111,6 +117,20 @@ class MyVoice:
         f = (f - self.mean) / self.std
         best = sorted(compare(n, f) for n in self.names)
         return float(np.mean([b[0] for b in best[:2]])), start + best[0][1] * HOP
+
+    def add(self, sound, keep=14):
+        """쓰면서 확인된 소리를 더한다. 처음 등록한 것과 너무 다르면 넣지 않는다"""
+        f, _ = features(sound)
+        if not self.names or not 25 <= len(f) <= 160:
+            return False
+        z = (f - self.mean) / self.std
+        usual = np.median([len(n) for n in self.names])
+        if not usual * .62 <= len(z) <= usual * 1.5 or min(compare(n, z)[0] for n in self.names) > self.limit * 1.3:
+            return False
+        self.names.append(z.astype(np.float32))
+        if len(self.names) > keep:
+            self.names.pop(5)                          # 처음 등록한 5개는 남기고 오래된 것부터 버린다
+        return True
 
     def length(self):
         """평소 이름을 부르는 데 걸리는 길이 (표본 수)"""

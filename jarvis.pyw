@@ -6,6 +6,7 @@ Ctrl+Alt+H  숨기기/보이기          Ctrl+Alt+Space  말로 지시하기
 평소에는 화면에 없다. "벤자민"이라고 부르면 나타나고, 할 일이 끝나면 스스로 사라진다.
 """
 import ctypes
+import collections
 import math
 import os
 import re
@@ -13,6 +14,7 @@ import queue
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 import numpy as np
@@ -22,12 +24,14 @@ from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QCursor, QFont, QFo
 from PySide6.QtWidgets import QApplication, QFileIconProvider, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton, QSystemTrayIcon, QWidget
 
 import agenda
+import extra
 import core as C
 from gesture import HandCamera
 import panel
 import voice
 from voice import VOICES, Voice
-from wake import Ear, clean
+from learner import MAYBE, NO, SURE, YES, Learner, near, plain
+from wake import Ear, Precise, clean, match
 
 BASE = Path(__file__).resolve().parent
 WINDOWS = sys.platform == "win32"
@@ -805,6 +809,10 @@ class Hologram(QWidget):
         if settings["wake"] is not None:
             self.set_ear(settings["wake"], False)
         self.panel, self.briefed = None, ""
+        self.asking, self.queue, self.last_run, self.strict, self.follow_until = None, [], None, False, 0.0
+        self.missed, self.dictating, self.alerts, self.files_seen = collections.deque(maxlen=12), None, [], None
+        self.make_learner()
+        QTimer(self, timeout=self.watch, interval=150_000).start()
         QTimer(self, timeout=self.remind, interval=5000).start()
 
     # ── 조작부 ──
@@ -938,6 +946,25 @@ class Hologram(QWidget):
         elif re.fullmatch(r"(자비스|프로그램|벤자민)?(를|을)?업데이트(를|좀)?(해|시작해|받아)?(줘|주세요)?", t):
             self.board(5)
             self.panel.update_now()
+        elif self.dictating and re.fullmatch(r"받아쓰기(를)?(끝|그만|종료|멈춰|완료)(내|해|내줘|해줘)?", t):
+            self.dictate(False)
+        elif re.fullmatch(r"받아쓰기(를)?(시작|켜|해)(해)?(줘|주세요)?", t):
+            self.dictate(True)
+        elif r := next((r for r in self.s["routines"] if re.fullmatch(re.escape(r["name"].replace(" ", "")) + r"(모드|루틴|준비|해줘|해|시작|실행|켜|줘)+", t)), None):
+            self.routine(r)
+        elif self.panel and self.panel.rep.toPlainText() and re.fullmatch(r".{0,12}일정(에|으로)(다)?(넣어|추가해?|등록해?|올려)(줘|주세요)?", t):
+            self.core.submit(self.plan_report)
+        elif self.panel and self.panel.rep.toPlainText() and re.fullmatch(r".{0,12}할일(에|로)(다)?(넣어|추가해?|등록해?|올려)(줘|주세요)?", t):
+            self.core.submit(self.todo_report)
+        elif self.panel and self.panel.rep.toPlainText() and re.fullmatch(r".{0,12}(파일|워드|문서)(로|에)(저장|만들어|내보내).{0,4}", t):
+            self.save_report()
+        elif (m := re.fullmatch(r"(.+?)(?:을|를)?\s*(?:인터넷에서|구글에서|인터넷|구글)?\s*검색\s*해?\s*(?:줘|주세요|봐)?", text.strip())) and m[1].strip() and not re.search(r"메일|파일|폴더|문서", t):
+            if WINDOWS:
+                os.startfile("https://www.google.com/search?q=" + urllib.parse.quote(m[1].strip()))
+            self.scene.set_state("done", "검색했습니다")
+        elif answer := extra.calc(text):
+            self.scene.set_state("done", "계산")
+            self.say(answer)
         elif "마이크" in t and any(k in t for k in ("점검", "확인", "설정", "테스트", "맞추", "맞춰")):
             self.open_mic()
         elif re.search(r"(일정|스케줄|알림).{0,4}(취소|지워|삭제)", t):
@@ -966,7 +993,7 @@ class Hologram(QWidget):
         elif STOP.fullmatch(t):
             if self.voice:
                 self.voice.stop()
-            self.scene.speaking = False
+            self.scene.speaking, self.queue = False, []
             self.core.stop()
             self.scene.set_state("idle", "무엇을 도와드릴까요?")
         elif ("몇시" in t or "며칠" in t or "무슨요일" in t) and not meeting:
@@ -1011,6 +1038,106 @@ class Hologram(QWidget):
         else:
             return False
         return True
+
+    # ── 이어서 하는 일 ──
+    def routine(self, r):
+        """등록한 순서대로 실행한다"""
+        steps = [x for x in r["steps"] if x.strip()]
+        if steps:
+            self.queue = steps[1:]
+            self.command(steps[0])
+
+    def next_step(self):
+        """앞의 일이 끝나고 말도 마쳤으면 다음 일을 한다"""
+        if (self.queue and not self.core.busy.locked() and not self.confirm and not self.waiting and not self.scene.speaking
+                and not (self.voice and self.voice.speaking) and self.scene.state not in ("thinking", "acting", "listening")):
+            step = self.queue.pop(0)
+            self.appear()
+            self.command(step)
+
+    def plan_report(self):
+        """정리 결과의 기한과 회의를 내 일정에 넣는다. 넣기 전에 목록을 보여 주고 승인을 받는다"""
+        rows = extra.to_plan(self.panel.rep.toPlainText())[:12]
+        if not rows:
+            return "정리 결과에서 날짜가 있는 기한이나 회의를 찾지 못했습니다."
+        if not self.core.confirm(f"일정 {len(rows)}건을 추가", "\n".join(f"{agenda.say_time(w, t)} {n[:32]}" for w, t, n in rows[:3]) + (f"\n외 {len(rows) - 3}건" if len(rows) > 3 else "")):
+            return "넣지 않았습니다."
+        for when, timed, title in rows:
+            agenda.put(when, timed, title)
+        self.core.ok = True
+        return f"일정 {len(rows)}건을 넣었습니다."
+
+    def todo_report(self):
+        rows = [m[2] for m in re.finditer(r"^\s*(기한|요청):\s*(.+)$", self.panel.rep.toPlainText(), re.M)][:12]
+        if not rows:
+            return "정리 결과에서 요청이나 기한을 찾지 못했습니다."
+        if not self.core.confirm(f"할 일 {len(rows)}건을 추가", "\n".join(r[:40] for r in rows[:3]) + (f"\n외 {len(rows) - 3}건" if len(rows) > 3 else "")):
+            return "넣지 않았습니다."
+        for r in rows:
+            extra.todo_add(r)
+        self.core.ok = True
+        return f"할 일 {len(rows)}건을 넣었습니다."
+
+    def save_report(self):
+        try:
+            path = extra.save_docx(self.panel.rep_title.text(), self.panel.rep.toPlainText())
+            self.scene.set_state("done", "저장했습니다")
+            self.say(f"문서 폴더의 자비스 폴더에 워드 파일로 저장했습니다. {path.name}")
+        except OSError as e:
+            self.scene.set_state("error", "저장하지 못했습니다")
+            self.say(f"저장하지 못했습니다. {e.strerror or e}")
+
+    def dictate(self, on):
+        """말하는 대로 대시보드에 적는다. 소리는 남기지 않는다"""
+        if on and self.ear:
+            self.board(1)
+            self.panel.report(f"받아쓰기 {time.strftime('%m-%d %H:%M')}", "")
+            self.dictating = queue.Queue()
+            box, ear, put = self.dictating, self.ear, self.events.put
+
+            def work():
+                while (item := box.get()) is not None:
+                    text, wav = item
+                    try:
+                        better = ear.precise.text(C.samples(wav)) if ear.precise and ear.precise.engine else ""
+                    except Exception:
+                        better = ""
+                    self.drop(wav)
+                    put(("dictated", better or text))
+            threading.Thread(target=work, daemon=True).start()
+            self.scene.set_state("done", "받아쓰는 중")
+            self.say("받아쓰기를 시작합니다. 다른 분이 함께 있으면 받아쓴다고 알려 주세요. 마치려면 받아쓰기 끝이라고 말씀해 주세요.")
+            ear.dictate = True
+        elif not on and self.dictating:
+            self.ear.dictate = False
+            self.dictating.put(None)
+            self.dictating = None
+            self.appear()
+            self.scene.set_state("done", "받아쓰기를 마쳤습니다")
+            self.say("받아쓰기를 마쳤습니다. 파일로 저장해 줘, 또는 AI로 정리해 줘라고 말씀하시면 이어서 하겠습니다.")
+
+    def watch(self):
+        """새 메일과 새 파일을 살핀다 (대시보드에서 정한 것만)"""
+        folder = self.s["watch_folder"]
+        if folder:
+            try:
+                now = {p.name for p in Path(folder).iterdir() if not p.name.startswith(("~$", ".")) and not p.name.endswith((".tmp", ".crdownload", ".part"))}
+                new = sorted(now - self.files_seen) if self.files_seen is not None else []
+                self.files_seen = now
+                if new:
+                    self.alerts.append(f"{Path(folder).name} 폴더에 새 파일이 있습니다. " + ", ".join(new[:3]) + (f" 외 {len(new) - 3}개" if len(new) > 3 else ""))
+            except OSError:
+                pass
+        if self.s["watch_mail"].strip():
+            exe = re.sub(r"pythonw(\.exe)?$", r"python\1", sys.executable, flags=re.I)
+
+            def look():
+                import subprocess
+                r = subprocess.run([exe, str(BASE / "extra.py"), "newmail"], capture_output=True, stdin=subprocess.DEVNULL, creationflags=0x08000000 if WINDOWS else 0)
+                said = C.decode(r.stdout)
+                if said and not r.returncode:
+                    self.events.put(("alert", said))
+            threading.Thread(target=look, daemon=True).start()
 
     def volume(self, way):
         if WINDOWS:
@@ -1075,6 +1202,20 @@ class Hologram(QWidget):
             self.appear()
             self.command("아침 브리핑 해 줘")
             return
+        for r in self.s["routines"]:
+            if r.get("at") == f"{now:%H:%M}" and now.weekday() < 5 and self.briefed != f"{now:%m%d}{r['name']}":
+                self.briefed = f"{now:%m%d}{r['name']}"
+                self.appear()
+                self.routine(r)
+                return
+        self.settle()
+        if self.alerts:
+            self.appear()
+            self.scene.celebrate()
+            self.scene.set_state("done", "알림")
+            self.say("\n".join(self.alerts))
+            self.alerts.clear()
+            return
         rows = agenda.due()
         if rows:
             self.appear()
@@ -1115,6 +1256,9 @@ class Hologram(QWidget):
             self.ear = Ear(BASE / "models" / "ear", self.s["wake_words"], lambda *a: self.events.put(("ear", (token, *a))),
                            self.s["mic"], self.s["wake_heard"], not on)
             self.ear.start()
+            self.ear.precise = Precise(BASE / "models" / "precise", self.s["wake_words"])
+            if self.s["precise"]:
+                threading.Thread(target=self.ear.precise.load, daemon=True).start()
 
     def appear(self):
         self.leaving, self.quiet_since = 0.0, time.monotonic()
@@ -1185,29 +1329,188 @@ class Hologram(QWidget):
         if wav:
             Path(wav).unlink(missing_ok=True)
 
-    def spoken_command(self, text, wav):
-        """먼저 받아 적은 글자로 바로 처리하고, 모르는 말이면 더 정확한 모델로 다시 듣는다"""
+    def make_learner(self):
+        """자비스가 할 수 있는 말의 목록으로 학습기를 만든다. 루틴을 바꾸면 다시 부른다"""
+        say = [x[1] for _, rows in panel.features.GROUPS for x in rows if x[4] and x[3] != "ai"]
+        say += ["닫아 줘", "멈춰", "대시보드 열어 줘", "파일 보여 줘", "지금 몇 시야", "내일 일정 알려 줘", "오늘 일정 알려 줘", "소리 키워 줘", "음소거 해 줘", "화면 잠가 줘", "마이크 점검해 줘", "AI로 정리해 줘", "업데이트해 줘",
+                "정리한 거 일정에 넣어 줘", "정리한 거 할 일로 넣어 줘", "정리한 거 파일로 저장해 줘", "받아쓰기 끝", "정리 되돌려 줘"]
+        say += [f"{r['name']} 루틴 시작" for r in self.s["routines"]]
+        self.learner = Learner(say, os.environ.get("JARVIS_OUTPUT") or BASE)
+
+    def known(self, text):
+        """정해진 말인지 (글자 그대로)"""
+        t = text.replace(" ", "")
+        return any(k.replace(" ", "") in t for x in self.core.tools.values() for k in x.get("keywords", []))
+
+    def split(self, text):
+        """'메일 정리하고 일정 알려 줘'처럼 이어 말한 지시를 나눈다. 하나라도 모르는 말이면 나누지 않는다"""
+        if re.match(r"\s*(메모|할\s*일\s*(추가|에)|일정\s*추가|인계|검색)", text):
+            return [text]
+        parts = [p.strip() for p in re.split(r"(?:하고\s*나서|하고\s*또|한\s*다음에?|하고|그리고|그\s*다음에?)\s+", text) if p.strip()]
+        if len(parts) < 2:
+            return [text]
+        out = []
+        for p in parts:
+            whole = p if re.search(r"(줘|주세요|요|라|봐)$", p) else p + " 해 줘"
+            say, score = max(((x, near(whole, x)) for x in self.learner.phrases), key=lambda x: x[1])
+            if not self.known(whole) and score < .8:
+                return [text]
+            out.append(whole if self.known(whole) else say)
+        return out
+
+    def run_known(self, text, heard=(), sound=None):
+        """알고 있는 말이면 실행하고, 잘 알아들은 소리는 내 발음으로 배운다"""
+        parts = self.split(text)
+        if len(parts) > 1:
+            self.queue = parts[1:]
+            self.command(parts[0])
+        elif not self.local(text):
+            if not self.known(text):
+                return False
+            self.command(text)
+        say, score = max(((x, near(text, x)) for x in self.learner.phrases), key=lambda x: x[1])
+        self.learned(say if score >= .9 and len(parts) == 1 else "", heard, sound, True)
+        return True
+
+    def learned(self, say, heard, sound, now=False):
+        """now: 바로 배운다. 아니면 '아니야'라고 할 시간을 준 뒤 배운다"""
+        self.settle()
+        if sound is None:
+            return
+        self.last_run = (say, [h for h in heard if h], sound, time.monotonic() + (0 if now else 15), now)
+        if self.ear and self.ear.last_call is not None and self.ear.mine.add(self.ear.last_call):
+            self.ear.mine.save()
+        if self.ear:
+            self.ear.last_call = None
+        if say and self.missed and time.time() - self.missed[-1]["at"] < 40 and not self.missed[-1]["said"]:
+            self.missed[-1]["maybe"] = say               # 못 알아들은 뒤 바로 다시 말해 성공한 것: 같은 말이었을 가능성이 크다
+        if now:
+            self.settle(True)
+
+    def settle(self, force=False):
+        if self.last_run and (force or time.monotonic() >= self.last_run[3]):
+            say, heard, sound, _, direct = self.last_run
+            if say:
+                self.learner.learn(say, heard, sound, sure=False)
+            self.learner.tally(0)
+            self.last_run = None
+
+    def spoken_command(self, text, wav, strict=False):
+        """들은 말 → 아는 말이면 바로, 아니면 더 정확한 귀로 다시 듣고 가장 가까운 말을 고른다"""
         self.waiting = 0.0
         text = " ".join(clean(text).split())
-        known = any(k.replace(" ", "") in text.replace(" ", "") for t in self.core.tools.values() for k in t.get("keywords", []))
-        if self.local(text):
+        if self.asking and self.reply(text):
             self.drop(wav)
-        elif not known and wav and self.s["stt_model_dir"]:
+            return
+        if self.last_run and NO.fullmatch(plain(text)):
+            say, heard, sound, _, _ = self.last_run
+            self.last_run = None
+            self.learner.wrong(say, heard)
+            self.miss(heard, sound, "잘못 알아들었습니다. 다시 한 번 말씀해 주세요.")
+            self.drop(wav)
+            return
+        try:
+            sound = C.samples(wav) if wav else None
+        except (OSError, ValueError, EOFError):
+            sound = None
+        if self.run_known(text, [text], sound):
+            self.drop(wav)
+        elif wav:
+            self.strict = strict
             self.scene.set_state("thinking", "다시 확인하고 있습니다")
-            if not self.core.submit(self.core.listen, wav, text):
+            if not self.core.submit(self.core.understand, wav, text, self.ear.precise if self.ear and self.s["precise"] else None):
                 self.drop(wav)
         else:
-            self.drop(wav)
-            self.command(text)
+            self.decide([text], None)
+
+    def decide(self, texts, sound, tries=50):
+        if self.core.busy.locked() and tries:            # 듣기 작업이 막 끝나는 중
+            QTimer.singleShot(30, lambda: self.decide(texts, sound, tries - 1))
+            return
+        strict, self.strict, names = self.strict, False, self.s["wake_words"]
+        out = []
+        for t in texts:
+            t = " ".join(clean(t).split())
+            rest = match(t, names, heard=self.s["wake_heard"])
+            if rest == "" and strict:
+                self.called("", None)
+                return
+            out.append(rest or t)
+        texts = [t for t in dict.fromkeys(out) if t]
+        for t in texts:
+            if self.run_known(t, texts, sound):
+                return
+        for t in texts:
+            fixed = self.fix_head(t)
+            if fixed and not strict:
+                self.command(fixed)
+                self.learned("", texts, sound)
+                return
+        say, score = self.learner.guess(texts, sound)
+        careful = say in ("업데이트해 줘", "화면 잠가 줘", "받아쓰기 시작", "다운로드 폴더 정리해 줘", "AI로 정리해 줘")      # 짐작으로는 바로 하지 않는 일
+        if say and score >= SURE and not careful:
+            self.command(say)
+            self.learned(say, texts, sound)
+        elif say and score >= MAYBE and not strict:
+            self.asking = (say, texts, sound)
+            self.scene.set_state("listening", "맞으면 '응', 아니면 '아니'")
+            self.say(f"'{say}' 말씀이세요?")
+            self.waiting = -1.0
+        elif strict:
+            self.scene.set_state("idle", "무엇을 도와드릴까요?")
+        elif texts and self.s["agent"] and len(plain(texts[0])) >= 4:
+            self.command(texts[0])
+        else:
+            self.miss(texts, sound, "잘 알아듣지 못했습니다. 다시 한 번 말씀해 주세요." if texts else "말소리를 알아듣지 못했습니다.")
+
+    def fix_head(self, text):
+        """'일쩡 추가해 줘 내일 …'처럼 앞의 명령만 뭉개진 말을 바로잡는다"""
+        words = text.split()
+        for head in ("일정 추가해 줘", "할 일 추가해 줘", "메모해 줘", "인계해 줘"):
+            for n in range(1, min(5, len(words))):
+                if near(" ".join(words[:n]), head) >= .78 and " ".join(words[n:]):
+                    return head + " " + " ".join(words[n:])
+        return ""
+
+    def reply(self, text):
+        """되물은 것에 대한 대답. 다른 말을 하면 새 지시로 본다"""
+        (say, heard, sound), self.asking, t = self.asking, None, plain(text)
+        if YES.fullmatch(t):
+            self.learner.learn(say, heard, sound)
+            self.learner.tally(1)
+            self.command(say)
+            return True
+        if NO.fullmatch(t):
+            self.learner.wrong(say, heard)
+            self.miss(heard, sound, "알겠습니다. 다시 한 번 말씀해 주세요.")
+            return True
+        return False
+
+    def miss(self, heard, sound, say):
+        """못 알아들은 말은 '내 발음 학습'에서 가르칠 수 있게 메모리에만 둔다"""
+        self.learner.tally(2)
+        self.missed.append({"at": time.time(), "heard": [h for h in heard if h], "sound": sound, "maybe": "", "said": ""})
+        self.scene.set_state("listening", "다시 말씀해 주세요")
+        self.say(say)
+        self.waiting = -1.0
 
     def on_ear(self, kind, text, wav):
         if kind == "name":
             self.core.log("name", heard=text, loud=round(self.ear.loudest, 3) if self.ear else 0)
+        elif kind == "dictate":
+            if self.dictating:
+                self.dictating.put((text, wav))
+            else:
+                self.drop(wav)
+        elif kind == "dictate_end":
+            self.dictate(False)
         elif kind == "called":
             self.called(text, wav)
         elif kind == "command":
             if self.waiting:
                 self.spoken_command(text, wav)
+            elif time.monotonic() < self.follow_until + 6 and self.isVisible() and not self.core.busy.locked() and not self.confirm:
+                self.spoken_command(text, wav, strict=True)      # 이름 없이 이어서 말한 것: 확실한 말만 받는다
             else:
                 self.drop(wav)
         else:
@@ -1279,7 +1582,7 @@ class Hologram(QWidget):
             if self.ear:
                 self.ear.listen_until = self.waiting + 6     # 8초 안에 시작한 말은 끝까지 듣는다
         elif self.waiting > 0 and now > self.waiting + 6:
-            self.waiting = 0.0
+            self.waiting, self.asking = 0.0, None
             s.set_state("idle", "무엇을 도와드릴까요?")
         if not s.speaking:
             return
@@ -1290,6 +1593,9 @@ class Hologram(QWidget):
             s.speaking, s.read = False, 1e9
             if s.state == "done":
                 s.title = "무엇을 도와드릴까요?"
+            if self.s["follow"] and self.ear and not self.waiting and not self.asking and not self.queue and self.isVisible():
+                self.follow_until = now + 7                  # 이름을 다시 부르지 않고 이어서 말할 수 있는 시간
+                self.ear.listen_until = now + 7
 
     # ── 카메라와 손동작 ──
     def set_camera(self, on):
@@ -1539,6 +1845,7 @@ class Hologram(QWidget):
             self.finish_talk()
         s = self.scene
         self.follow_voice(now)
+        self.next_step()
         if not self.isVisible():
             return
         s.step(dt)
@@ -1577,6 +1884,12 @@ class Hologram(QWidget):
                 s.celebrate()
         elif kind == "copy":
             QApplication.clipboard().setText(d)
+        elif kind == "understood":
+            QTimer.singleShot(30, lambda: self.decide(*d))
+        elif kind == "dictated":
+            self.panel.rep.appendPlainText(d)
+        elif kind == "alert":
+            self.alerts.append(d)
         elif kind == "brief":
             if self.voice:
                 self.voice.say(d)

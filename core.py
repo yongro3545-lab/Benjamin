@@ -39,6 +39,10 @@ DEFAULTS = {
     "wake": True, "wake_words": ["벤자민"], "wake_heard": [], "mic": "", "voice": "M2", "hide_after": 12,
     "agent": "", "projects_root": "", "agent_timeout": 600, "share_auto": True,
     "sites": {"EP": "", "메일함": ""}, "brief_at": "", "auto_update": False, "ai_reads_pc": False,
+    "precise": True, "follow": True, "keep_sounds": False, "watch_mail": "", "watch_folder": "",
+    "routines": [{"name": "출근", "steps": ["아침 브리핑 해 줘", "할 일 알려 줘", "EP 열어 줘"], "at": ""},
+                 {"name": "퇴근", "steps": ["오늘 한 일 정리해 줘", "할 일 알려 줘"], "at": ""},
+                 {"name": "회의 준비", "steps": ["오늘 일정 알려 줘", "메일 정리해 줘", "소리 줄여 줘"], "at": ""}],
 }
 
 
@@ -65,7 +69,7 @@ def save_settings(s):
     path = BASE / "settings.json"
     if path.exists():
         old = json.loads(path.read_text(encoding="utf-8-sig"))
-        old.update({k: s[k] for k in ("wake", "voice", "agent", "mic", "wake_heard", "sites", "brief_at", "auto_update", "ai_reads_pc")})
+        old.update({k: s[k] for k in ("wake", "voice", "agent", "mic", "wake_heard", "sites", "brief_at", "auto_update", "ai_reads_pc", "precise", "follow", "keep_sounds", "watch_mail", "watch_folder", "routines")})
         path.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -74,7 +78,7 @@ def load_tools():
     tools = {t["name"]: t for t in json.loads((BASE / "builtin.json").read_text(encoding="utf-8"))}
     mine = BASE / "tools.json"
     for t in json.loads(mine.read_text(encoding="utf-8-sig")) if mine.exists() else ():
-        old = t["name"] in tools and any(p in ("notes.py", "share.py", "pcinfo.py") for p in t["command"])      # 예전 버전이 넣어 둔 기본 업무
+        old = t["name"] in tools and any(p in ("notes.py", "share.py", "pcinfo.py", "extra.py") for p in t["command"])      # 예전 버전이 넣어 둔 기본 업무
         if not old:
             tools[t["name"]] = t
     return tools
@@ -394,6 +398,31 @@ class Core:
                     result = f"실행하지 못함: {e}"
                 messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
         return "단계가 너무 많아 멈췄습니다. 지시를 나눠서 말씀해 주세요."
+
+    # ── 말 알아듣기 ──
+    def understand(self, path, rough, precise=None):
+        """더 정확한 귀로 한 번 더 듣고, 들은 글자들과 소리를 화면 쪽에 넘긴다"""
+        try:
+            sound = samples(path)
+            better = ""
+            try:
+                if precise and precise.ready():
+                    better = precise.text(sound)
+                elif self.s["stt_model_dir"]:
+                    better = self.transcribe(path)
+            except Exception as e:
+                self.log("dictation", error=repr(e))
+            if self.s["keep_sounds"]:                      # 켰을 때만: 나중에 새 모델을 내 목소리로 시험하려고 보관
+                folder = BASE / "training"
+                folder.mkdir(exist_ok=True)
+                name = f"{dt.datetime.now():%y%m%d-%H%M%S}"
+                Path(path).replace(folder / f"{name}.wav")
+                (folder / f"{name}.txt").write_text(f"{rough}\n{better}", encoding="utf-8")
+        finally:
+            Path(path).unlink(missing_ok=True)
+        if not self.stopped:
+            self.emit("understood", ([better, rough], sound))
+        return ""
 
     # ── 음성 (선택) ──
     def listen(self, path, rough=""):

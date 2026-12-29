@@ -39,21 +39,21 @@ def read(text, now=None):
             minutes = (number(m[1]) * 60 if m[1] else 0) + (30 if m[2] == "반" else number(m[3]) if m[3] else 0)
             return now + dt.timedelta(minutes=minutes), True, " ".join(rest.split())
         rest = " " + text + " "
-    if m := take(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일(?:에|날)?"):
+    if m := take(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일(?:에|날|까지|부터)?"):
         try:
             day = dt.date(now.year, int(m[1]), int(m[2]))
             if day < now.date():
                 day = day.replace(year=now.year + 1)
         except ValueError:
             return None, False, text
-    elif m := take(r"(오늘|내일모레|내일|모레|글피)(?:은|에)?(?=\s)"):
+    elif m := take(r"(오늘|내일모레|내일|모레|글피)(?:은|에|까지|부터)?(?=\s)"):
         day = now.date() + dt.timedelta(days={"오늘": 0, "내일": 1, "모레": 2, "내일모레": 2, "글피": 3}[m[1]])
-    elif m := take(r"(이번\s*주|다음\s*주|담주)?\s*([월화수목금토일])요일(?:에)?"):
+    elif m := take(r"(이번\s*주|다음\s*주|담주)?\s*([월화수목금토일])요일(?:에|까지|부터)?"):
         monday = now.date() - dt.timedelta(days=now.weekday())
         day = monday + dt.timedelta(days=WEEK.index(m[2]) + (7 if m[1] and m[1][0] in "다담" else 0))
         if not m[1] and day < now.date():
             day += dt.timedelta(days=7)
-    elif m := take(r"(?<!\d)(\d{1,2})일(?:에|날)?(?=\s)"):
+    elif m := take(r"(?<!\d)(\d{1,2})일(?:에|날|까지)?(?=\s)"):
         first = now.date().replace(day=1)
         for _ in range(3):                                  # 지난 날짜면 다음 달로 본다
             try:
@@ -125,6 +125,14 @@ def add(text, alarm=False, now=None):
     if alarm:
         return f"{say_time(when, True, now)}에 알려 드리겠습니다. {title if title != '알림' else ''}".strip()
     return f"{say_time(when, timed, now)}, {title} 일정을 넣었습니다." + (" 10분 전에 알려 드리겠습니다." if timed else "")
+
+
+def put(when, timed, title):
+    """정리 결과에서 뽑은 일정을 넣는다"""
+    rows = load()
+    remind = (when - dt.timedelta(minutes=10)).isoformat(timespec="seconds") if timed else ""
+    rows.append({"id": dt.datetime.now().strftime("%y%m%d%H%M%S%f"), "when": when.isoformat(timespec="seconds"), "timed": timed, "title": title, "remind": remind, "alarm": False})
+    save(rows)
 
 
 def cancel_last():

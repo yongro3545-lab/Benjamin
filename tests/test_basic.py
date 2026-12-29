@@ -16,8 +16,11 @@ sys.path.insert(0, str(ROOT))
 import agenda
 import brain
 import core
+import extra
 import mic
 import pcinfo
+import numpy as np
+from learner import Learner
 from wake import learn, match
 
 NOW = dt.datetime(2026, 12, 29, 14, 0)                 # 화요일
@@ -147,6 +150,45 @@ class Test(unittest.TestCase):
         t = core.load_tools()
         self.assertIn("메일정리", t["mail"]["keywords"])
         self.assertIn("mine", t)
+
+    def test_todo(self):
+        extra.TODO.unlink(missing_ok=True)
+        self.assertIn("내일까지", extra.todo_add("내일까지 견적서 확인"))
+        extra.todo_add("김부장님께 전화")
+        self.assertIn("1번, 견적서 확인, 내일까지", extra.todo())
+        self.assertIn("김부장님께 전화, 끝낸", extra.todo_done("전화 끝났어"))
+        self.assertIn("1건", extra.todo())
+
+    def test_document_and_calc(self):
+        p = extra.save_docx("보고 <1>", "1월 5일까지 회신 & 확인", TMP)
+        self.assertIn("1월 5일까지 회신 & 확인", extra.text_of(p))
+        self.assertEqual([extra.calc(t) for t in ("1250 곱하기 37은", "350의 15%는", "오늘 3시 회의")], ["46,250입니다.", "52.5입니다.", None])
+
+    def test_tidy_can_be_undone(self):
+        base = Path(tempfile.mkdtemp())
+        old, extra.folders = extra.folders, lambda: {"다운로드": base}
+        self.addCleanup(setattr, extra, "folders", old)
+        for n, days in (("a.pdf", 3), ("b.png", 3), ("오늘.pdf", 0), ("모름.xyz", 3)):
+            (base / n).write_text("x")
+            t = dt.datetime.now().timestamp() - days * 86400
+            os.utime(base / n, (t, t))
+        self.assertIn("2개", extra.tidy())
+        self.assertTrue((base / "문서" / "a.pdf").exists() and (base / "오늘.pdf").exists() and (base / "모름.xyz").exists())
+        self.assertIn("2개", extra.tidy_undo())
+        self.assertTrue((base / "a.pdf").exists())
+
+    def test_learner(self):
+        le = Learner(["메일 정리해 줘", "메모 읽어 줘"], tempfile.mkdtemp())
+        self.assertLess(le.guess(["점심 뭐 먹을까요"])[1], .6)
+        rng = np.random.default_rng(0)
+        a, b = (np.convolve(rng.normal(0, .2, 20000), np.hanning(n), "same").astype(np.float32) * np.abs(np.sin(np.arange(20000) / n / 90)) for n in (5, 40))
+        for _ in range(3):
+            le.learn("메일 정리해 줘", ["엉뚱한 글자"], a)
+            le.learn("메모 읽어 줘", [], b)
+        self.assertEqual(le.guess(["엉뚱한 글자"])[0], "메일 정리해 줘")
+        self.assertEqual(le.guess([""], b)[0], "메모 읽어 줘")
+        again = Learner(le.phrases, le.text_file.parent)                    # 다시 켜도 기억한다
+        self.assertEqual(again.guess(["엉뚱한 글자"])[0], "메일 정리해 줘")
 
     def test_token_count(self):
         p = TMP / "t.jsonl"

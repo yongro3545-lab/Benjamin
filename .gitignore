@@ -11,3 +11,7 @@ schedule.json
 schedule.tmp
 ai_usage.jsonl
 my_voice.npz
+my_speech.json
+my_speech.tmp
+my_sounds.npz
+training/
