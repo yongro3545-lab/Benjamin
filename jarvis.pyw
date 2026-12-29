@@ -1255,6 +1255,7 @@ class Hologram(QWidget):
             self.ear_token = token
             self.ear = Ear(BASE / "models" / "ear", self.s["wake_words"], lambda *a: self.events.put(("ear", (token, *a))),
                            self.s["mic"], self.s["wake_heard"], not on)
+            self.ear.is_job = lambda t: max((near(t, p) for p in self.learner.phrases), default=0) >= .88
             self.ear.start()
             self.ear.precise = Precise(BASE / "models" / "precise", self.s["wake_words"])
             if self.s["precise"]:
@@ -2054,8 +2055,8 @@ def main():
     tray(app, w)
     app.aboutToQuit.connect(w.shutdown)
     box.append(w)
-    if "--board" in sys.argv or "--mic" in sys.argv:
-        QTimer.singleShot(800, lambda: w.board(2 if "--mic" in sys.argv else 0))
+    if "--board" in sys.argv or "--mic" in sys.argv or "--learn" in sys.argv:
+        QTimer.singleShot(800, lambda: w.board(2 if "--mic" in sys.argv else 6 if "--learn" in sys.argv else 0))
     if "--show" in sys.argv:
         w.appear()
     else:

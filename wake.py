@@ -157,6 +157,7 @@ class Ear(threading.Thread):
         self.running, self.listen_until, self.mute_until = True, 0.0, 0.0
         self.engine = None
         self.device, self.heard, self.on_demand, self.reopen = device, list(heard), on_demand, False      # on_demand: 단축키를 눌렀을 때만 마이크를 연다
+        self.is_job = lambda text: False               # 자비스가 아는 지시인지 (화면 쪽에서 넣어 준다)
         self.dictate = False                           # 받아쓰기: 이름 없이 하는 말도 모두 적는다
         self.precise = None                            # 두 번째 귀 (Precise). 자비스 화면이 넣어 준다
         self.mine, self.test_sounds = MyVoice.load(), []      # 등록한 내 목소리, 점검 창에서 들은 소리(메모리에만 둔다)
@@ -236,6 +237,12 @@ class Ear(threading.Thread):
                 rest = match(again, self.names, heard=self.heard)
                 if rest is not None and rest:
                     text = again
+                for heard in (again, text) if rest is None else ():
+                    rest = self.name_then_job(heard)
+                    if rest is not None:
+                        break
+            elif rest is None and not self.testing:
+                rest = self.name_then_job(text)
             if self.testing:                           # 점검하는 동안에는 깨어나지 않고 들은 말만 보여 준다
                 if text:
                     self.test_heard.append((text, rest is not None))
@@ -259,6 +266,13 @@ class Ear(threading.Thread):
             elif now < self.listen_until and text:
                 self.listen_until = 0.0
                 self.emit("command", text, self.save(seg))
+
+    def name_then_job(self, text):
+        """이름은 뭉개졌어도 바로 뒤가 분명한 지시면 부른 것으로 본다: '감자민 오늘 일정 알려줘'"""
+        first, _, rest = clean(text).strip().partition(" ")
+        if rest and 2 <= len(first) <= 4 and first not in COMMON and max(similar(first, w) for w in self.names) >= .42 and self.is_job(rest.strip()):
+            return rest.strip()
+        return None
 
     def doubt(self, seg, text):
         """이름일 수도 있는 말인지: 4초보다 짧고, 앞부분이 이름과 조금 비슷하거나 내 목소리 등록과 비슷할 때만"""

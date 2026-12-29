@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from voice import SPEAKING, VOICES, readable, split
-from wake import match, nearly
+from wake import Ear, match, nearly
 
 NAMES = ["벤자민"]
 
@@ -27,6 +27,13 @@ class Test(unittest.TestCase):
         self.assertEqual(match("야 내 말 좀 들어 봐 벤자민", NAMES), "")
         for t, want in (("변드민", True), ("밴드민", True), ("비타민", False), ("네", False), ("회의 자료 보내", False), ("반장님", False)):
             self.assertEqual(nearly(t, NAMES), want, t)
+
+    def test_blurred_name_with_clear_job(self):
+        ear = Ear("x", NAMES, lambda *a: None)
+        ear.is_job = lambda t: t == "오늘 일정 알려줘"
+        self.assertEqual(ear.name_then_job("감자민 오늘 일정 알려줘"), "오늘 일정 알려줘")
+        for t in ("김부장 오늘 일정 알려줘", "감자민 점심 먹자", "오늘 일정 알려줘"):
+            self.assertIsNone(ear.name_then_job(t), t)
 
     def test_not_called(self):
         for t in ("비타민 좀 줘", "벤치마킹 자료", "주민 센터", "벤츠 자동차", "변재민 씨", "배 자민 했어", "반장님 안녕하세요", "글루 스카이", "",
