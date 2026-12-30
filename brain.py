@@ -122,8 +122,8 @@ def codex_guard():
         return "unelevated"
 
 
-def command(kind, write, reads_pc=False):
-    """실행할 명령. 사용자의 말은 명령줄이 아니라 표준 입력으로만 전달한다"""
+def command(kind, write, reads_pc=False, live=False):
+    """실행할 명령. live: 답이 만들어지는 대로 받는다(Claude). 사용자의 말은 명령줄이 아니라 표준 입력으로만 전달한다"""
     exe = find(kind)
     if not exe:
         raise ValueError(f"{NAMES[kind]} 가 설치되어 있지 않습니다. 설치 대시보드에서 연결해 주세요.")
@@ -141,7 +141,9 @@ def command(kind, write, reads_pc=False):
                 *(["--additional-mcp-config", "@" + mcp_config(), "--allow-tool=jarvis"] if reads_pc else [])]
     # 묻고 답하는 일은 빠른 모델로, 파일을 만드는 일은 사용자가 정한 모델로 한다
     tools = "Read,Grep,Glob,Edit,Write" if write else "Read,Grep,Glob,WebSearch"
-    return [exe, "-p", "--output-format", "text", "--no-session-persistence", *([] if write else ["--model", "sonnet"]), "--strict-mcp-config", "--tools", tools, "--allowedTools", tools,
+    # 묻고 답할 때는 사용자의 플러그인과 훅을 읽지 않는다. 읽는 데만 몇 초가 걸린다
+    return [exe, "-p", "--output-format", *(["stream-json", "--verbose", "--include-partial-messages"] if live else ["text"]), "--no-session-persistence",
+            *([] if write else ["--model", "sonnet", "--effort", "low", "--setting-sources", ""]), "--strict-mcp-config", "--tools", tools, "--allowedTools", tools,
             "--permission-mode", "acceptEdits" if write else "default"]
 
 
@@ -215,6 +217,15 @@ def choose_folder(text, root, default):
     except OSError:
         pass
     return best or default
+
+
+def first_line(text):
+    """만들어지는 중인 답에서 다 맺어진 첫 문장. 아직이거나, 사람에게 읽어 줄 말이 아니면 빈 글"""
+    head = text.lstrip()
+    if not head or any(k.startswith(head.strip("*#` ")[:len(k)]) for k in (PLAN, STEPS, MORE)):
+        return ""
+    m = re.match(r"([^\n]*?[가-힣)][.?!])(?=\s)|([^\n]{4,})\n", head)
+    return plain(m[1] or m[2]) if m else ""
 
 
 def split_steps(answer):

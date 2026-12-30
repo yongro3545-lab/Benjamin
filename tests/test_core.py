@@ -132,6 +132,41 @@ class Test(unittest.TestCase):
             finished(core)
             self.assertEqual(any(x[0] == "steps" for x in list(seen)), ok)
 
+    def live(self, *rows, code=0, wait=0):
+        """답을 조금씩 내보내는 가짜 Claude"""
+        body = "\n".join(json.dumps(r, ensure_ascii=False) if isinstance(r, dict) else r for r in rows) + "\n"
+        old = j.brain.command
+        j.brain.command = lambda *a: [sys.executable, "-c", f"import sys,time; sys.stdin.buffer.read(); sys.stdout.buffer.write({body.encode()!r}); sys.stdout.flush(); time.sleep({wait}); sys.exit({code})"]
+        self.addCleanup(setattr, j.brain, "command", old)
+
+    @staticmethod
+    def bit(t):
+        return {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": t}}}
+
+    def test_first_sentence_comes_early(self):
+        self.live({"type": "system"}, self.bit("하루 3~4잔까지는 "), self.bit("괜찮습니다.\n- 카페인"), {"type": "rate_limit_event"}, {"type": "result", "is_error": False, "result": "하루 3~4잔까지는 괜찮습니다.\n- 카페인 400mg"}, wait=3)
+        core, seen = make(agent="claude")
+        t = time.time()
+        core.submit(core.ask, "커피 몇 잔까지 괜찮아")
+        self.assertEqual(wait(seen, "early"), "하루 3~4잔까지는 괜찮습니다.")
+        self.assertIn("카페인 400mg", wait(seen, "answer"))
+        self.assertLess(time.time() - t, 2.5)                      # 프로그램이 닫히기를 기다리지 않는다
+
+    def test_control_words_are_not_read_aloud(self):
+        self.live(self.bit("PC조작:\n크롬 앞으로 가져와 줘\n"), {"type": "result", "result": "PC조작:\n크롬 앞으로 가져와 줘"})
+        core, seen = make(agent="claude")
+        core.submit(core.ask, "크롬 좀 보자")
+        self.assertEqual(wait(seen, "steps"), ["크롬 앞으로 가져와 줘"])
+        self.assertFalse(any(x[0] == "early" for x in list(seen)))
+        for text, want in (("이어", ""), ("이것은 됩니다. 그리고", "이것은 됩니다."), ("약 3.5배입니다", ""), ("작업요청: 표 만들기\n", "")):
+            self.assertEqual(j.brain.first_line(text), want, text)
+
+    def test_live_failures_are_explained(self):
+        self.live({"type": "rate_limit_event"}, {"type": "result", "is_error": True, "result": "Not logged in · Please run /login"}, code=1)
+        core, seen = make(agent="claude")
+        core.submit(core.ask, "크롬 좀 보자")
+        self.assertIn("로그인이 필요", wait(seen, "answer"))
+
     def test_agent_waits_for_the_rest(self):
         self.fake_agent("이어듣기:")
         core, seen = make(agent="claude")
@@ -140,6 +175,8 @@ class Test(unittest.TestCase):
 
     def test_talk_in_the_middle_is_not_an_order(self):
         self.assertFalse(j.fits("떠 있", "중간에이렇게떠있는데너의위치를어디에두어야할지모르겠어"))
+        self.assertFalse(j.fits("떠 있", "지금화면에떠있는너의모습"))
+        self.assertTrue(j.fits("떠 있", "지금떠있는프로그램알려줘"))
         self.assertTrue(j.fits("일정", "오늘일정알려줘"))
 
     def test_agent_writes_only_after_confirm(self):

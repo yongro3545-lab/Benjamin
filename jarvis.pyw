@@ -811,6 +811,7 @@ class Hologram(QWidget):
         self.ghost_before = True
         self.spoken, self.waiting, self.ear, self.ear_note = "", 0.0, None, ""
         self.quiet_since, self.leaving, self.told_note, self.told_new = 0.0, 0.0, "", ""
+        self.early = ""                                # 답이 다 나오기 전에 먼저 읽은 첫 문장
         self.partial, self.holding = None, False       # partial: (글, 소리) 아직 맺어지지 않은 말
         self.core.can_do = self.can_do
         voice.SPEAKING.update(settings["readings"])
@@ -1842,7 +1843,8 @@ class Hologram(QWidget):
             self.scene.read = 1e8                      # 글자가 흘러가지 않고 한 번에 보인다
         self.quiet_since = time.monotonic()
         self.spoken = text[:600] if full else summary.speech(text)
-        if self.voice:
+        told, self.early = self.early, ""
+        if self.voice and not (told and text.startswith(told)):      # 이미 읽은 결론은 되풀이하지 않는다
             self.voice.say(self.spoken)
 
     def talking(self):
@@ -2217,6 +2219,11 @@ class Hologram(QWidget):
                 self.panel = panel.Panel(self)
             self.found = tuple(d)
             self.panel.report(*d)
+        elif kind == "early":                            # 첫 문장을 먼저 말한다. 나머지는 다 나오면 팝업에 정리한다
+            self.early, self.quiet_since = d, time.monotonic()
+            self.note(d)
+            if self.voice:
+                self.voice.say(summary.speech(d))
         elif kind == "answer":
             self.quiet_since = time.monotonic()
             self.close_files()

@@ -111,6 +111,8 @@ def fits(keyword, said):
         return False
     if at >= 0 and k.endswith("메모") and said[at + len(k):].startswith("장"):      # 메모장은 프로그램 이름
         return False
+    if at >= 0 and k.endswith("떠있") and re.match(r"는(?!거|것|게|프로그램|창|앱)", said[at + len(k):]):      # '화면에 떠 있는 너의 모습'
+        return False
     if at >= 0 and len(said) > 20 and re.match(r"(는데|은데|인데|한데|으면|면은|니까|다고|라고)", said[at + len(k):]):      # '화면에 떠 있는데 위치를 …' 처럼 사정을 말하는 중
         return False
     return at >= 0 and (len(said) <= 20 or at <= 6 or at + len(k) >= len(said) - 7)
@@ -159,6 +161,7 @@ class Core:
         self.can_do = lambda step: pcdo.parse(step) is not None      # 화면 쪽에서 더 넓은 확인으로 바꿔 준다
         self.proc = self.pending = self.whisper = None
         self.history, self.private = [], False
+        self.live = False
         self.resting, self.last_agent = {}, ""      # 한도가 찬 AI 와 다시 쓸 시각, 마지막에 쓴 AI
         self.stopped, self.ok = False, False      # ok: 업무를 끝까지 해냈는지 (황금빛 표시용)
         self.busy = threading.Lock()
@@ -303,7 +306,11 @@ class Core:
             shared = share.context(kind != "copilot") if self.shared() else ""
             return (brain.READ.format(folder=folder, plan=brain.PLAN, steps=brain.STEPS, more=brain.MORE, menu=pcdo.MENU) + (f"\n업무 현황판 (참고 자료):\n{shared}" if shared else "")
                     + (f"\n앞선 대화:{past}\n" if past else "") + f"\n사용자의 말: {text}")
-        kind, answer = self.delegate(read, folder, False)
+        self.live = True                                     # 첫 문장이 나오는 대로 읽어 준다
+        try:
+            kind, answer = self.delegate(read, folder, False)
+        finally:
+            self.live = False
         if answer.strip(" *`#").startswith(brain.MORE.rstrip(":")) and not self.stopped:
             self.emit("more", text)
             return ""
@@ -388,19 +395,77 @@ class Core:
                 if write:
                     note = "\n앞서 다른 AI 가 이 작업을 하다가 중단했다. 폴더의 현재 상태를 먼저 확인하고, 된 것은 두고 남은 부분만 이어서 끝낸다."
 
+    @staticmethod
+    def close(proc):
+        """답을 준 프로그램이 뒤에서 마저 끝나게 한다"""
+        clock = threading.Timer(15, lambda: brain.kill_tree(proc))
+        clock.daemon = True
+        clock.start()
+        proc.stdout.read()
+        proc.wait()
+        clock.cancel()
+
+    def stream(self, proc, prompt):
+        """Claude 의 답을 만들어지는 대로 받는다. 첫 문장이 맺어지면 바로 알리고, 답이 끝나면 프로그램이 닫히기를 기다리지 않는다"""
+        late, errors = [], []
+        clock = threading.Timer(self.s["agent_timeout"], lambda: (late.append(1), brain.kill_tree(proc)))
+        clock.daemon = True
+        clock.start()
+        reader = threading.Thread(target=lambda: errors.append(proc.stderr.read()), daemon=True)
+        reader.start()
+        text, told, final, other = "", False, None, []
+        try:
+            try:
+                proc.stdin.write(prompt.encode("utf-8"))
+                proc.stdin.close()
+            except OSError:                                  # 시작하자마자 끝났다: 까닭은 아래에서 읽는다
+                pass
+            for raw in proc.stdout:
+                try:
+                    d = json.loads(raw)
+                    kind = d["type"]
+                except (ValueError, KeyError, TypeError):
+                    other.append(raw)
+                    continue
+                if kind == "stream_event":
+                    e = d.get("event") or {}
+                    if e.get("type") == "message_start":
+                        text = ""                            # 도구를 쓴 뒤 다시 말하기 시작함
+                    text += (e.get("delta") or {}).get("text") or ""
+                    if not told and not self.stopped and (line := brain.first_line(text)):
+                        told = True
+                        self.emit("early", line)
+                elif kind == "result":
+                    final = d
+                    break
+        finally:
+            clock.cancel()
+        if late:
+            raise subprocess.TimeoutExpired("claude", self.s["agent_timeout"])
+        if final is not None and not final.get("is_error"):
+            threading.Thread(target=lambda: self.close(proc), daemon=True).start()
+            return (final.get("result") or text).encode("utf-8"), b""
+        proc.wait()
+        reader.join(2)
+        proc.returncode = proc.returncode or (1 if final is not None else 0)
+        said = str(final.get("result") or final.get("errors") or "") if final is not None else ""
+        return said.encode("utf-8") + b"".join(other), errors[0] if errors else b""
+
     def run_agent(self, kind, prompt, folder, write):
         if self.stopped:
             return ""
         # 사용자의 말은 명령줄이 아니라 표준 입력으로 보낸다
         trace = Path(tempfile.gettempdir()) / f"jarvis-{time.monotonic_ns()}.jsonl"
         env = {**os.environ, "COPILOT_OTEL_FILE_EXPORTER_PATH": str(trace)} if kind == "copilot" else None
-        self.proc = subprocess.Popen(brain.command(kind, write, self.s["ai_reads_pc"]), cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        live = self.live and kind == "claude" and not write
+        self.proc = subprocess.Popen(brain.command(kind, write, self.s["ai_reads_pc"], live), cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, env=env, creationflags=0x08000000 if WINDOWS else 0)
         try:
-            out, err = self.proc.communicate(prompt.encode("utf-8"), timeout=self.s["agent_timeout"])
+            out, err = self.stream(self.proc, prompt) if live else self.proc.communicate(prompt.encode("utf-8"), timeout=self.s["agent_timeout"])
         except subprocess.TimeoutExpired:
             brain.kill_tree(self.proc)
-            self.proc.communicate()
+            if not live:
+                self.proc.communicate()
             raise ValueError("시간이 너무 오래 걸려 멈췄습니다. 일을 나눠서 말씀해 주세요.") from None
         code, self.proc = self.proc.returncode, None
         text = decode(out)

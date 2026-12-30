@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import wave
+from concurrent.futures import Future
 from pathlib import Path
 
 import numpy as np
@@ -134,10 +135,15 @@ DONE = re.compile(r"(줘|주세요|주십시오|요|죠|지|까|니|냐|나|다|
 MORE = re.compile(r"(는데|은데|인데|한데|던데|니까|해서|어서|아서|돼서|라서|그리고|그런데|그래서|하나|있는지|하는지|인지|되는지|이나|거나|라고해|아니라|보다)$")
 
 
+ENDED = re.compile(r"(줘|주세요|주십시오|줄래|줄래요|까|까요|나요|가요|니|십니까|뭐야|거야|얼마야|언제야|어디야|누구야|어때|어때요|합니다|됩니다|입니다)$")      # 분명히 맺은 말
+HANG = re.compile(r"(을|를|은|는|의|에|에서|에게|한테|으로|로|고|면|서|며|려고|도록|처럼|까지|부터|이랑|하고|와|과|도|만|가|든|한|된|할|될|던|쓸|좀|더|내|그|저)$")      # 뒤에 말이 더 있어야 하는 끝
+NOUN = re.compile(r"(회의|보고|광고|창고|재고|참고|사고|최고|효과|결과|사과|성과|지도|도로|경로|제도|속도|온도|한도|정도|평가|원가|단가|휴가|추가|허가|물가|주가|증가|제한|권한|기한|북한|국내|안내|사내|대만|화면|측면|비서|문서|순서|부서)$")
+
+
 def unfinished(text):
-    """문장이 맺어지지 않았는지: "…하는데", "…보고서를", "그리고", "…하는 과정에서 나의" """
+    """문장이 맺어지지 않았는지: "…하는데", "…보고서를", "그리고", "…하는 과정에서 나의". '오늘 날씨'처럼 이름으로 끝난 말은 맺은 것으로 본다"""
     t = plain_text(text)
-    return bool(t) and (bool(MORE.search(t)) or not DONE.search(t))
+    return bool(t) and (bool(MORE.search(t)) or bool(HANG.search(t)) and not NOUN.search(t) and not ENDED.search(t))
 
 
 def pieces(x, most=12, least=6):
@@ -159,6 +165,7 @@ class Precise:
     def __init__(self, folder, words):
         self.folder, self.words, self.engine, self.lock = Path(folder), words, None, threading.RLock()
         self.on, self.used = True, 0.0
+        self.plan = None                               # (소리 길이, [미리 듣고 있는 조각]) 말하는 동안 앞부분을 먼저 들어 둔다
 
     def rest(self, after=300):
         """메모리를 1.6GB쯤 더 쓰므로, 여유가 없는 PC 에서는 한동안 말이 없으면 내려놓는다. 부르면 다시 올린다"""
@@ -188,7 +195,26 @@ class Precise:
 
     def text(self, samples):
         """긴 말은 조용한 곳에서 나누어 듣는다. 한 번에 넣으면 뒷부분이 잘린다"""
-        return " ".join(t for t in (self.one(p) for p in pieces(samples)) if t)
+        plan, self.plan = self.plan, None
+        got = [f.result() for f in plan[1]] if plan and plan[0] == len(samples) else [self.one(p) for p in pieces(samples)]
+        return "" if None in got else " ".join(t for t in got if t)      # 한 조각이라도 엉뚱하게 들었으면 기본 귀의 글을 쓰게 한다
+
+    def ahead(self, samples):
+        """말이 이어지는 동안 뒤에서 미리 듣는다"""
+        f = Future()
+
+        def go():
+            try:
+                f.set_result(self.one(samples))
+            except Exception as e:
+                f.set_exception(e)
+        threading.Thread(target=go, daemon=True).start()
+        return f
+
+    def echo(self, text):
+        """잘 안 들리면 미리 알려 준 낱말을 그대로 읊는 버릇이 있다: '메일 일정 할 일 업데이트 …'. 네 낱말 넘게 차례대로 나오면 들은 말이 아니다"""
+        t, row = plain_text(text), [w.replace(" ", "") for w in self.words]
+        return any("".join(row[i:i + 4]) in t for i in range(len(row) - 3))
 
     def one(self, samples):
         if not self.load():
@@ -203,6 +229,8 @@ class Precise:
             s.accept_waveform(RATE, np.concatenate([np.zeros(3200, np.float32), samples * (.3 / peak), np.zeros(4800, np.float32)]).astype(np.float32))
             self.engine.decode_stream(s)
             t = s.result.text.rpartition("<asr_text>")[2].strip()      # 가끔 앞에 붙는 모델의 표시를 뺀다
+        if self.echo(t):
+            return None
         return t if re.search("[가-힣0-9]", t) else ""
 
 
@@ -224,6 +252,7 @@ class Ear(threading.Thread):
         self.near = -99.0                              # 비슷한 말을 마지막으로 들은 때
         self.hold, self.pause = False, .9              # hold: 지시를 기다리는 중. 잠깐 쉬어도 말이 끝날 때까지 이어 붙인다 (말끝 0.6초 + pause)
         self.parts, self.words, self.kind, self.quiet, self.hearing = [], [], "", 0.0, False
+        self.early, self.cut = [], 0                   # 정밀 귀가 미리 듣는 조각들, 누르고 말할 때 어디까지 넘겼는지
         self.pressed = None                            # 키를 누르고 있는 동안의 소리. 누르지 않으면 None
         self.release_at = 0.0
         self.level, self.loudest, self.blocks, self.testing, self.test_heard = 0.0, 0.0, 0, False, []
@@ -266,6 +295,8 @@ class Ear(threading.Thread):
         self.level, self.loudest, self.blocks = max(peak, self.level * .85), max(self.loudest, peak), self.blocks + 1
         if self.pressed is not None:                   # 키를 누르고 있는 동안: 쉬어도 끊지 않고 모두 담는다
             self.pressed.append(block)
+            if len(self.pressed) % 10 == 0:
+                self.cut_ahead()
             if self.release_at and now >= self.release_at or len(self.pressed) * 512 > RATE * 180:
                 self.let_go()
             return
@@ -352,18 +383,32 @@ class Ear(threading.Thread):
         """키를 눌렀다. 누르기 직전 0.4초부터 담아 첫소리가 잘리지 않게 한다"""
         before = self.past[-int(RATE * .4):] if time.monotonic() >= self.mute_until else np.zeros(0, np.float32)
         self.parts, self.words, self.kind, self.release_at = [], [], "", 0.0
-        self.pressed = [before]
+        self.pressed, self.early, self.cut = [before], [], 0
 
     def hold_up(self, keep=True):
-        """키를 뗐다. 말끝이 잘리지 않게 0.3초 더 듣는다"""
+        """키를 뗐다. 말끝이 잘리지 않게 0.2초 더 듣는다"""
         if self.pressed is None:
             return
         if keep:
-            self.release_at = time.monotonic() + .3
+            self.release_at = time.monotonic() + .2
         else:
             self.pressed, self.release_at = None, 0.0
 
+    def sharp(self):
+        """쓸 수 있는 정밀 귀"""
+        return self.precise if self.precise and self.precise.on and self.precise.ready() else None
+
+    def cut_ahead(self):
+        """키를 누른 채 말하다 잠깐 쉬면, 거기까지를 먼저 듣기 시작한다"""
+        if not self.sharp() or len(self.pressed) - self.cut < 3 * RATE // 512:
+            return
+        x = np.abs(np.concatenate(self.pressed[self.cut:]))
+        if x.max() > .004 and x[-RATE // 2:].max() < x.max() * .15:
+            self.early += [self.precise.ahead(p) for p in pieces(np.concatenate(self.pressed[self.cut:]))]
+            self.cut = len(self.pressed)
+
     def let_go(self):
+        rest = np.concatenate(self.pressed[self.cut:]) if self.pressed[self.cut:] else np.zeros(0, np.float32)
         x, self.pressed, self.release_at = np.concatenate(self.pressed), None, 0.0
         self.vad.reset()
         self.past, self.first, self.hearing, self.hold, self.listen_until = np.zeros(0, np.float32), 0, False, False, 0.0
@@ -373,13 +418,20 @@ class Ear(threading.Thread):
             return
         x = x * min(20.0, .3 / peak)
         text = " ".join(t for t in (self.text(p) for p in pieces(x)) if t)
+        if text and self.sharp() and not self.is_job(text):
+            more = [self.precise.ahead(p) for p in pieces(rest)] if len(rest) > RATE * .3 else []
+            self.precise.plan = len(x), self.early + more
+        self.early = []
         self.emit("held", text, self.save(x) if text else None)
 
     def gather(self, kind, text, seg, now):
         """말이 끝날 때까지 모은다"""
+        if not self.parts:
+            self.early = []
         self.kind = self.kind or kind
         self.parts += [seg, np.zeros(RATE // 5, np.float32)]
         self.words.append(text)
+        self.early.append(self.precise.ahead(seg) if self.sharp() and not self.is_job(" ".join(self.words)) else seg)
         self.quiet, self.near = now, -99.0
         self.emit("hearing", " ".join(self.words), None)
 
@@ -389,8 +441,8 @@ class Ear(threading.Thread):
             self.listen_until = max(self.listen_until, now + 1)
             if talking:
                 self.quiet = now
-            text = " ".join(self.words)                # 아는 지시면 오래 기다리지 않고, "…하는데"처럼 문장이 맺어지지 않았으면 4초까지 기다린다
-            wait = min(.25, self.pause) if self.is_job(text) else self.pause + 2.5 if unfinished(text) else self.pause
+            text = " ".join(self.words)                # 아는 지시면 오래 기다리지 않고, "…해 줘"처럼 분명히 맺었으면 조금 덜, "…하는데"처럼 맺어지지 않았으면 4초까지 기다린다
+            wait = min(.25, self.pause) if self.is_job(text) else self.pause + 2.5 if unfinished(text) else self.pause * .55 if ENDED.search(plain_text(text)) else self.pause
             if now - self.quiet >= wait or sum(map(len, self.parts)) > RATE * 60:
                 self.finish()
         elif talking and self.hold and now < self.listen_until:
@@ -400,6 +452,9 @@ class Ear(threading.Thread):
     def finish(self):
         if self.parts:
             kind, text, seg = self.kind, " ".join(self.words), np.concatenate(self.parts[:-1])
+            if self.sharp() and not self.is_job(text):
+                self.precise.plan = len(seg), [self.precise.ahead(e) if isinstance(e, np.ndarray) else e for e in self.early]
+            self.early = []
             self.parts, self.words, self.kind, self.listen_until, self.hold = [], [], "", 0.0, False
             self.emit(kind, text, self.save(seg))
 
