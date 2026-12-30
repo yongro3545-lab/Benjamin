@@ -38,6 +38,36 @@ def first_folder():
     return known if WINDOWS and known.exists() else Path.home() / "Jarvis"
 
 
+def fetch(url, out, wait=60):
+    """받는다. 회사 프록시나 인증서 때문에 파이썬이 못 받으면 Windows 설정을 그대로 쓰는 PowerShell 로 다시 받는다"""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/vnd.github.raw, */*", "User-Agent": "setup"}), timeout=wait) as r, open(out, "wb") as f:
+            shutil.copyfileobj(r, f)
+    except (OSError, ValueError) as e:
+        if not WINDOWS:
+            raise
+        env = {**os.environ, "J_URL": url, "J_OUT": str(out)}
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", "$ProgressPreference='SilentlyContinue';[Net.ServicePointManager]::SecurityProtocol='Tls12';$p=[Net.WebRequest]::GetSystemWebProxy();"
+                            "$p.Credentials=[Net.CredentialCache]::DefaultCredentials;[Net.WebRequest]::DefaultWebProxy=$p;Invoke-WebRequest -UseBasicParsing -Uri $env:J_URL -OutFile $env:J_OUT "
+                            f"-TimeoutSec {wait}"], capture_output=True, stdin=subprocess.DEVNULL, env=env, creationflags=HIDE)
+        if r.returncode or not Path(out).exists():
+            raise OSError(f"GitHub 에서 받지 못했습니다. ({e})") from None
+
+
+def newest():
+    """GitHub 의 최신 버전 번호. 한 주소가 막혀 있으면 다른 주소로 묻는다"""
+    with tempfile.TemporaryDirectory() as t:
+        for url in (LATEST, f"https://api.github.com/repos/{REPO}/contents/VERSION"):
+            try:
+                fetch(url, Path(t) / "v", 8)
+                v = (Path(t) / "v").read_text(encoding="utf-8", errors="replace").strip()
+                if re.fullmatch(r"\d+(\.\d+)+", v):
+                    return v
+            except OSError:
+                pass
+    raise OSError("GitHub 의 최신 버전을 확인하지 못했습니다.")
+
+
 class Setup:
     """설치 단계. log(글), progress(0~100 또는 None) 로 진행 상황을 알린다"""
 
@@ -95,8 +125,10 @@ class Setup:
         self.log(f"GitHub 에서 받는 중: {REPO}")
         with tempfile.TemporaryDirectory() as t:
             pack = Path(t) / "main.zip"
-            with urllib.request.urlopen(ZIP, timeout=60) as r, open(pack, "wb") as f:
-                shutil.copyfileobj(r, f)
+            try:
+                fetch(ZIP, pack)
+            except OSError as e:
+                raise RuntimeError(f"{e}\n브라우저로 https://github.com/{REPO} 를 열어 Code → Download ZIP 으로 받은 뒤, '받아 둔 ZIP 으로 업데이트'를 눌러 주세요.") from None
             self.unpack(pack)
         self.log(f"버전 {self.version()} 을 {self.folder} 에 넣었습니다. 내 설정과 모델은 그대로입니다.")
 
@@ -127,11 +159,18 @@ class Setup:
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(data)
 
-    def update(self):
-        """새 프로그램을 받고, 필요한 부품이 달라졌으면 함께 설치한다"""
+    def update(self, pack=None):
+        """새 프로그램을 받고, 필요한 부품이 달라졌으면 함께 설치한다. pack: 브라우저로 받아 둔 ZIP"""
         need = self.folder / "requirements.txt"
         old = need.read_bytes() if need.exists() else b""
-        self.get_program()
+        if pack:
+            with zipfile.ZipFile(pack) as z:
+                if not any(n.partition("/")[2] == "jarvis.pyw" for n in z.namelist()):
+                    raise RuntimeError("자비스 ZIP 이 아닙니다. GitHub 저장소의 Code → Download ZIP 으로 받은 파일을 골라 주세요.")
+            self.unpack(pack)
+            self.log(f"버전 {self.version()} 을 넣었습니다.")
+        else:
+            self.get_program()
         if need.read_bytes() != old or not self.has_packages():
             self.get_packages()
 
@@ -506,8 +545,7 @@ def window():
 
     def newer():
         try:
-            with urllib.request.urlopen(LATEST, timeout=8) as r:
-                events.put(("latest", r.read(40).decode().strip()))
+            events.put(("latest", newest()))
         except (OSError, ValueError):
             pass
     threading.Thread(target=newer, daemon=True).start()
@@ -525,10 +563,11 @@ def do(name):
     s = Setup(first_folder(), lambda t: print(t, flush=True), lambda p: None)
     try:
         if name == "newest":
-            with urllib.request.urlopen(LATEST, timeout=15) as r:
-                print(r.read(40).decode().strip())
+            print(newest())
         elif name == "update":
             s.update()
+        elif name == "zip":
+            s.update(sys.argv[sys.argv.index("--do") + 2])
         elif name in AGENTS:
             s.connect(name)
         elif name == "company":
@@ -539,7 +578,7 @@ def do(name):
             s.register_mcp()
         else:
             raise RuntimeError("모르는 작업입니다.")
-    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
+    except (RuntimeError, OSError, ValueError, zipfile.BadZipFile, subprocess.SubprocessError) as e:
         print(e)
         return 1
     return 0

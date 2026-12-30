@@ -36,7 +36,7 @@ DEFAULTS = {
     "terms": [], "readings": {},
     "speak": True, "opacity": 0.9, "size": 720,
     "camera_allowed": True, "camera_index": 0, "file_folder": "",
-    "wake": True, "wake_words": ["벤자민"], "wake_heard": [], "mic": "", "voice": "M2", "hide_after": 12,
+    "wake": True, "wake_words": ["벤자민"], "wake_heard": [], "mic": "", "voice": "M2", "hide_after": 12, "popup_sec": 60, "greet": False, "pause": 1.5, "place": [],
     "agent": "", "projects_root": "", "agent_timeout": 600, "share_auto": True,
     "sites": {"EP": "", "메일함": ""}, "brief_at": "", "auto_update": False, "ai_reads_pc": False,
     "precise": True, "follow": True, "keep_sounds": False, "watch_mail": "", "watch_folder": "",
@@ -69,7 +69,7 @@ def save_settings(s):
     path = BASE / "settings.json"
     if path.exists():
         old = json.loads(path.read_text(encoding="utf-8-sig"))
-        old.update({k: s[k] for k in ("wake", "voice", "agent", "mic", "wake_heard", "sites", "brief_at", "auto_update", "ai_reads_pc", "precise", "follow", "keep_sounds", "watch_mail", "watch_folder", "routines")})
+        old.update({k: s[k] for k in ("wake", "voice", "agent", "mic", "wake_heard", "sites", "brief_at", "auto_update", "ai_reads_pc", "precise", "follow", "keep_sounds", "watch_mail", "watch_folder", "routines", "popup_sec", "greet", "pause", "place", "size")})
         path.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -102,6 +102,24 @@ def build(tool, args):
     return command, values
 
 
+def fits(keyword, said):
+    """업무의 핵심 말이 들어 있는지. 길게 이야기하는 중간에 우연히 나온 말은 지시로 보지 않는다"""
+    k = keyword.replace(" ", "")
+    at = said.find(k)
+    return at >= 0 and (len(said) <= 20 or at <= 8 or at + len(k) >= len(said) - 7)
+
+
+def launch(command, **kw):
+    """업무를 별도 프로그램으로 실행한다. 회사 보안 정책이 python.exe 를 막으면 지금 켜져 있는 pythonw.exe 로 다시 해 본다"""
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "creationflags": 0x08000000 if WINDOWS else 0, **kw}
+    try:
+        return subprocess.Popen(command, **kw)
+    except OSError:
+        if command[0] == sys.executable or "python" not in Path(command[0]).name.lower():
+            raise
+        return subprocess.Popen([sys.executable, *command[1:]], **kw)
+
+
 def decode(data):
     for enc in ("utf-8", "cp949"):
         try:
@@ -109,6 +127,10 @@ def decode(data):
         except UnicodeDecodeError:
             pass
     return data.decode("utf-8", "replace").strip()
+
+
+NO_AI = ("이 말은 AI 가 연결되어 있지 않아 할 수 없습니다. 아래 일은 AI 없이 바로 됩니다.\n- 오늘 일정 알려 줘\n- 메일 정리해 줘 (클래식 아웃룩)\n- 작업 현황 알려 줘\n"
+         "- 할 일 추가해 줘 내일까지 견적서\n- 화면 정리해 줘\n- 할 수 있는 일 알려 줘")
 
 
 class Core:
@@ -184,13 +206,15 @@ class Core:
 
     def ask_keyword(self, text):
         said = text.replace(" ", "")
-        scores = {n: sum(len(k) for k in t.get("keywords", []) if k.replace(" ", "") in said) for n, t in self.tools.items()}
+        scores = {n: sum(len(k) for k in t.get("keywords", []) if fits(k, said)) for n, t in self.tools.items()}
         best = max(scores.values(), default=0)
         names = [n for n, v in scores.items() if v == best and v]
         if not names and self.s["agent"]:
+            if self.s["agent"] == "copilot" and not brain.find("copilot"):      # 회사 PC 설정만 하고 Copilot 을 아직 연결하지 않은 경우
+                return "GitHub Copilot 이 아직 설치되지 않았습니다. 대시보드의 'Copilot 연결'에서 설치해 주세요. " + NO_AI
             return self.ask_agent(text)
         if not names:
-            return "AI 가 연결되어 있지 않아 이 말은 처리하지 못했습니다. 일정, 메일, 프로그램 상태, 작업 현황, 메모, 알림은 바로 할 수 있습니다. '할 수 있는 일 알려 줘'라고 말씀해 보세요."
+            return NO_AI
         if len(names) > 1:
             return "어느 업무인지 분명하지 않습니다: " + ", ".join(self.tools[n]["label"] for n in names)
         args = {}
@@ -221,8 +245,7 @@ class Core:
         if tool.get("detach"):
             subprocess.Popen(command, cwd=cwd, env=env)
             return f"{tool['label']} 프로그램을 열었습니다."
-        self.proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, creationflags=0x08000000 if WINDOWS else 0)
+        self.proc = launch(command, cwd=cwd, env=env)
         try:
             out, err = self.proc.communicate(timeout=tool.get("timeout", 120))
         except subprocess.TimeoutExpired:

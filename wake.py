@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
+import mic
 from myvoice import MyVoice
 
 RATE = 16000
@@ -115,12 +116,58 @@ def nearly(text, names):
     return 2 <= len(t) <= 5 and t not in COMMON and max(similar(t, n) for n in names) >= .5
 
 
+def roomy(need=5):
+    """남은 메모리가 넉넉한지 (GB)"""
+    if os.name != "nt":
+        return True
+    import ctypes
+
+    class Mem(ctypes.Structure):
+        _fields_ = [("n", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(f"v{i}", ctypes.c_ulonglong) for i in range(7)]
+    m = Mem()
+    m.n = ctypes.sizeof(Mem)
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+    return m.v1 > need * 2**30
+
+
+def unfinished(text):
+    """이어질 말이 남은 것처럼 끝났는지: "…하는데", "…하고", "…보고서를" """
+    return bool(re.search(r"(는데|은데|인데|한데|던데|하고|되고|많고|있고|없고|해서|돼서|어서|아서|라서|니까|하면|되면|으면|지만|거나|려고|면서|에서|으로|에게|까지|부터|이랑|을|를|그리고|그런데|그래서)$", plain_text(text)))
+
+
+def pieces(x, most=12, least=6):
+    """most 초가 넘는 소리를 least~most 초 사이의 가장 조용한 곳에서 나눈다"""
+    out = []
+    while len(x) > RATE * (most + 1):
+        n = RATE // 10
+        part = np.abs(x[RATE * least:RATE * most])
+        at = RATE * least + int(np.argmin(part[:len(part) // n * n].reshape(-1, n).mean(1))) * n + n // 2
+        out.append(x[:at])
+        x = x[at:]
+    return out + [x]
+
+
 class Precise:
     """더 정확하게 듣는 두 번째 귀 (Qwen3-ASR 0.6B). 있으면 이름과 지시를 한 번 더 듣는다"""
     NEED = ("conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx", "tokenizer/vocab.json", "tokenizer/merges.txt", "tokenizer/tokenizer_config.json")
 
     def __init__(self, folder, words):
-        self.folder, self.words, self.engine, self.lock = Path(folder), words, None, threading.Lock()
+        self.folder, self.words, self.engine, self.lock = Path(folder), words, None, threading.RLock()
+        self.on, self.used = True, 0.0
+
+    def rest(self, after=300):
+        """메모리를 1.4GB 넘게 쓰므로, 여유가 없는 PC 에서는 한동안 말이 없으면 내려놓는다. 부르면 다시 올린다"""
+        if self.engine is not None and time.monotonic() - self.used > after and not roomy() and self.lock.acquire(blocking=False):
+            try:
+                self.engine = None
+            finally:
+                self.lock.release()
+
+    def warm(self):
+        """말하는 동안 미리 올려 둔다"""
+        self.used = time.monotonic()
+        if self.on and self.engine is None and self.ready():
+            threading.Thread(target=self.load, daemon=True).start()
 
     def ready(self):
         return all((self.folder / n).exists() for n in self.NEED)
@@ -131,16 +178,22 @@ class Precise:
                 import sherpa_onnx as S
                 f = lambda n: str(self.folder / n)
                 self.engine = S.OfflineRecognizer.from_qwen3_asr(conv_frontend=f("conv_frontend.onnx"), encoder=f("encoder.int8.onnx"), decoder=f("decoder.int8.onnx"), tokenizer=f("tokenizer"),
-                                                                 num_threads=max(2, min(6, (os.cpu_count() or 4) // 2)), max_new_tokens=96, hotwords=",".join(self.words))
+                                                                 num_threads=max(2, min(6, (os.cpu_count() or 4) // 2)), max_new_tokens=256, hotwords=",".join(self.words))
         return self.engine is not None
 
     def text(self, samples):
+        """긴 말은 조용한 곳에서 나누어 듣는다. 한 번에 넣으면 뒷부분이 잘린다"""
+        return " ".join(t for t in (self.one(p) for p in pieces(samples)) if t)
+
+    def one(self, samples):
         if not self.load():
             return ""
         peak = float(np.abs(samples).max())
         if peak < .002:
             return ""
         with self.lock:
+            self.load()
+            self.used = time.monotonic()
             s = self.engine.create_stream()
             s.accept_waveform(RATE, np.concatenate([np.zeros(3200, np.float32), samples * (.3 / peak), np.zeros(4800, np.float32)]).astype(np.float32))
             self.engine.decode_stream(s)
@@ -164,6 +217,8 @@ class Ear(threading.Thread):
         self.tape = None                               # 마이크 시험: 3초만 메모리에 담았다가 들려주고 버린다
         self.last_call = None
         self.near = -99.0                              # 비슷한 말을 마지막으로 들은 때
+        self.hold, self.pause = False, .9              # hold: 지시를 기다리는 중. 잠깐 쉬어도 말이 끝날 때까지 이어 붙인다 (말끝 0.6초 + pause)
+        self.parts, self.words, self.kind, self.quiet, self.hearing = [], [], "", 0.0, False
         self.level, self.loudest, self.blocks, self.testing, self.test_heard = 0.0, 0.0, 0, False, []
         self.recent = collections.deque(maxlen=8)      # 최근에 들은 말 (저장하지 않고 끄면 사라진다)
         self.past, self.first = np.zeros(0, np.float32), 0      # 말의 첫소리를 되찾기 위한 직전 소리
@@ -203,8 +258,9 @@ class Ear(threading.Thread):
             self.tape.append(block)
         self.level, self.loudest, self.blocks = max(peak, self.level * .85), max(self.loudest, peak), self.blocks + 1
         if now < self.mute_until:                      # 자비스가 말하는 동안에는 자기 목소리를 듣지 않는다
+            self.finish()
             self.vad.reset()
-            self.past, self.first = np.zeros(0, np.float32), 0
+            self.past, self.first, self.hearing = np.zeros(0, np.float32), 0, False
             return
         self.vad.accept_waveform(np.tanh(block * 5))   # 작은 소리도 말소리로 알아채게 키운다 (판별에만 쓴다)
         self.past = np.concatenate([self.past, block])
@@ -221,18 +277,26 @@ class Ear(threading.Thread):
                 continue
             seg = seg * min(20.0, .3 / peak)
             text = self.text(seg)
+            if self.parts and not text:
+                continue
             if self.dictate:
                 if re.fullmatch(r"(벤자민)?받아쓰기(를)?(끝|그만|종료|멈춰|완료)(내|해|내줘|해줘)?", plain_text(text)):
                     self.emit("dictate_end", "", None)
                 elif text:
                     self.emit("dictate", text, self.save(seg))
                 continue
+            if text and (self.parts or self.hold and now < self.listen_until) and not self.testing:
+                again = match(text, self.names, heard=self.heard) if not self.parts else None
+                if again != "":                        # 이름만 다시 부른 것이 아니면 지시로 모은다
+                    self.recent.append((time.strftime("%H:%M:%S"), text, True))
+                    self.gather("command", again or text, seg, now)
+                    continue
             rest = match(text, self.names, heard=self.heard)
             if rest is None and self.mine.names:       # 글자로는 달라도, 등록한 내 목소리로 부른 소리면 알아듣는다
                 rest, cut = self.by_voice(seg, text)
                 seg = seg[cut:]
             whole = seg
-            if rest is None and self.doubt(seg, text) and self.precise and self.precise.engine:
+            if rest is None and self.doubt(seg, text) and self.precise and self.precise.on and self.precise.ready():
                 again = self.precise.text(seg)         # 이름과 조금이라도 비슷하면 더 정확한 귀로 다시 듣는다
                 rest = match(again, self.names, heard=self.heard)
                 if rest is not None and rest:
@@ -262,10 +326,43 @@ class Ear(threading.Thread):
             if rest is not None:
                 more = sum("가" <= c <= "힣" for c in rest) >= 2
                 self.last_call = whole                 # 지시까지 잘 이어지면 이 소리도 내 목소리로 배운다
-                self.emit("called", rest if more else "", self.save(seg) if more else None)
+                if more and not self.is_job(rest):     # 이름에 이어 길게 말하는 중일 수 있다
+                    self.gather("called", rest, seg, now)
+                else:
+                    self.listen_until, self.hold = (0.0, False) if more else (now + 10, True)      # 화면이 준비되기 전에 이어 말해도 듣는다
+                    self.emit("called", rest if more else "", self.save(seg) if more else None)
             elif now < self.listen_until and text:
                 self.listen_until = 0.0
                 self.emit("command", text, self.save(seg))
+        self.wait_end(now)
+
+    def gather(self, kind, text, seg, now):
+        """말이 끝날 때까지 모은다"""
+        self.kind = self.kind or kind
+        self.parts += [seg, np.zeros(RATE // 5, np.float32)]
+        self.words.append(text)
+        self.quiet, self.near = now, -99.0
+        self.emit("hearing", " ".join(self.words), None)
+
+    def wait_end(self, now):
+        talking = self.vad.is_speech_detected()
+        if self.parts:
+            self.listen_until = max(self.listen_until, now + 1)
+            if talking:
+                self.quiet = now
+            text = " ".join(self.words)                # 아는 지시면 오래 기다리지 않고, "…하는데"처럼 덜 끝난 말이면 더 기다린다
+            wait = self.pause + 1.2 if unfinished(text) else min(.25, self.pause) if self.is_job(text) else self.pause
+            if now - self.quiet >= wait or sum(map(len, self.parts)) > RATE * 60:
+                self.finish()
+        elif talking and self.hold and now < self.listen_until:
+            self.listen_until = max(self.listen_until, now + 2)      # 시간이 다 되어 갈 때 시작한 말도 끝까지 듣는다
+        self.hearing = bool(self.parts) or (talking and now < self.listen_until)
+
+    def finish(self):
+        if self.parts:
+            kind, text, seg = self.kind, " ".join(self.words), np.concatenate(self.parts[:-1])
+            self.parts, self.words, self.kind, self.listen_until, self.hold = [], [], "", 0.0, False
+            self.emit(kind, text, self.save(seg))
 
     def name_then_job(self, text):
         """이름은 뭉개졌어도 바로 뒤가 분명한 지시면 부른 것으로 본다: '감자민 오늘 일정 알려줘'"""
@@ -317,13 +414,13 @@ class Ear(threading.Thread):
             if not self.wanted():
                 time.sleep(.05)
                 continue
-            q = queue.Queue(maxsize=100)
+            q = queue.Queue(maxsize=1000)          # 앞의 말을 알아듣는 동안 들어온 소리도 버리지 않는다
             self.reopen, self.blocks, self.loudest = False, 0, 0.0
             try:
                 with self.stream(sd, q):
                     self.emit("ear", "ready", None)
                     while self.running and self.wanted() and not self.reopen:
-                        self.feed(q.get(timeout=3))
+                        self.feed(*q.get(timeout=3))
                         if self.blocks == RATE // 512 * 20 and self.loudest == 0:      # 20초 동안 완전한 무음: 권한이나 장치 문제
                             self.emit("ear", "마이크에서 소리가 전혀 들어오지 않습니다. '마이크 점검'을 열어 주세요", None)
                             silent_told = True
@@ -333,26 +430,17 @@ class Ear(threading.Thread):
             except (queue.Empty, sd.PortAudioError, OSError, ValueError):
                 if self.running and not self.reopen:   # 마이크가 빠졌거나 절전에서 돌아온 경우 다시 연결
                     self.emit("ear", "마이크를 열지 못했습니다. '마이크 점검'에서 다른 마이크를 골라 주세요", None)
-                    self.refresh(sd)
+                    mic.refresh()
                     time.sleep(3)
+            self.finish()
             self.vad.reset()
-            self.past, self.first = np.zeros(0, np.float32), 0
+            self.past, self.first, self.hearing = np.zeros(0, np.float32), 0, False
 
     def wanted(self):
         return not self.on_demand or self.testing or time.monotonic() < self.listen_until
 
-    @staticmethod
-    def refresh(sd):
-        """새로 꽂은 마이크가 보이도록 장치 목록을 다시 읽는다"""
-        try:
-            sd._terminate()
-            sd._initialize()
-        except Exception:
-            pass
-
     def stream(self, sd, q):
         """고른 마이크를 연다. 16kHz 를 못 여는 장치는 원래 속도로 열어 바꿔 듣는다"""
-        import mic
         index = mic.find(self.device)
 
         def put(rate):
@@ -365,14 +453,14 @@ class Ear(threading.Thread):
                 left[0] = np.concatenate([left[0], x])
                 while len(left[0]) >= 512:
                     try:
-                        q.put_nowait(left[0][:512])
+                        q.put_nowait((left[0][:512], time.monotonic()))      # 들어온 시각: 늦게 처리해도 자기 목소리와 구분한다
                     except queue.Full:
                         pass
                     left[0] = left[0][512:]
             return go
         try:
-            return sd.InputStream(device=index, samplerate=RATE, channels=1, dtype="float32", blocksize=512, callback=put(RATE))
+            return sd.InputStream(device=index, samplerate=RATE, channels=1, dtype="float32", blocksize=512, latency="high", callback=put(RATE))
         except (sd.PortAudioError, ValueError):
             info = sd.query_devices(index, "input")
             rate = int(info["default_samplerate"])
-            return sd.InputStream(device=index, samplerate=rate, channels=min(2, info["max_input_channels"]), dtype="float32", blocksize=rate * 512 // RATE, callback=put(rate))
+            return sd.InputStream(device=index, samplerate=rate, channels=min(2, info["max_input_channels"]), dtype="float32", blocksize=rate * 512 // RATE, latency="high", callback=put(rate))

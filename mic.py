@@ -2,13 +2,39 @@
 """마이크 목록, Windows 음소거와 음량, 점검 결과 판단"""
 import ctypes
 import sys
+import threading
 
 WINDOWS = sys.platform == "win32"
+SOUND = threading.RLock()       # 소리를 내는 동안과 장치 목록을 다시 읽는 동안을 겹치지 않게 한다. 겹치면 프로그램 전체가 죽는다
 
 
 def devices():
     """고를 수 있는 마이크 이름. 맨 앞이 Windows 기본 마이크"""
     import sounddevice as sd
+    if not SOUND.acquire(timeout=.5):                  # 말하는 중에도 목록은 읽을 수 있다 (다시 읽기만 막힌다)
+        return _devices(sd)
+    try:
+        return _devices(sd)
+    finally:
+        SOUND.release()
+
+
+def refresh():
+    """새로 꽂은 마이크가 보이도록 장치 목록을 다시 읽는다. 소리를 내는 중이면 하지 않고 False"""
+    import sounddevice as sd
+    if not SOUND.acquire(blocking=False):
+        return False
+    try:
+        sd._terminate()
+        sd._initialize()
+    except Exception:
+        pass
+    finally:
+        SOUND.release()
+    return True
+
+
+def _devices(sd):
     try:
         first = sd.query_devices(kind="input")
     except (ValueError, sd.PortAudioError):
