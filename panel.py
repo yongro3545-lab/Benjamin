@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGrid
 
 import core as C
 import features
+import holdkey
 import mic
 from myvoice import FILE as VOICE_FILE, NEED, MyVoice
 from wake import learn
@@ -390,6 +391,12 @@ class Panel(QWidget):
         self.rest.setCurrentIndex(max(0, self.rest.findData(self.w.s["pause"])))
         self.rest.activated.connect(self.keep_pause)
         box.addLayout(row(label("말을 멈춘 뒤 기다리는 시간", 13, wrap=False), self.rest))
+        self.key = QComboBox()
+        for k, (name, _) in holdkey.CHOICES.items():
+            self.key.addItem(name, k)
+        self.key.setCurrentIndex(max(0, self.key.findData(self.w.s["talk_key"])))
+        self.key.activated.connect(self.keep_key)
+        box.addLayout(row(label("누르고 있는 동안만 듣는 키 (이름을 부르지 않아도 됩니다)", 13, wrap=False), self.key))
         box.addStretch(1)
         self.fill()
 
@@ -408,6 +415,11 @@ class Panel(QWidget):
         for n in names:
             self.pick.addItem(n, n)
         self.pick.setCurrentIndex(max(0, self.pick.findData(self.w.s["mic"])))
+
+    def keep_key(self):
+        self.save(talk_key=self.key.currentData())
+        if getattr(self.w, "hold", None):
+            self.w.hold.choice = self.w.s["talk_key"]
 
     def keep_pause(self):
         self.save(pause=self.rest.currentData())

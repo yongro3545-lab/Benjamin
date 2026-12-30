@@ -295,6 +295,70 @@ class Test(unittest.TestCase):
         w.decide(["점심 먹으러 갈까요 우리"], None)                        # 이름을 부르고 한 말이면 AI 에게 맡긴다
         self.assertEqual(ran, ["점심 먹으러 갈까요 우리"])
 
+    def test_unfinished_words_are_joined(self):
+        w, ran, said = self.hearing()
+        w.decide = lambda heard, sound=None: ran.append(" ".join(heard))
+        wav = lambda: holo.Ear.save(np.random.default_rng(1).normal(0, .1, 16000).astype(np.float32))
+        w.spoken_command("어제 내가 만든 보고서를", wav())
+        self.assertEqual((ran, w.partial[0]), ([], "어제 내가 만든 보고서를"))         # 답하지 않고 기다린다
+        self.assertTrue(w.waiting)
+        w.spoken_command("표로 바꿔서 설명해 줘", wav())
+        self.until(lambda: ran)
+        self.assertIsNone(w.partial)
+        self.assertIn("어제 내가 만든 보고서를 표로 바꿔서 설명해 줘", ran[0])
+
+    def test_unfinished_words_are_handled_after_silence(self):
+        w, ran, said = self.hearing()
+        got = []
+        w.wait_more("어제 내가 만든 보고서를", None)
+        w.spoken_command = lambda t, wav, strict=False, whole=False: got.append((t, whole))
+        w.waiting = time.monotonic() - 7
+        w.follow_voice(time.monotonic())
+        self.assertEqual((got, w.partial), ([("어제 내가 만든 보고서를", True)], None))
+
+    def test_held_key(self):
+        w, ran, said = self.hearing()
+        got = []
+        w.called = lambda *a: got.append(a)
+        w.held("벤자민 오늘 일정 알려 줘", None)
+        w.held("엑셀 켜 줘", None)
+        self.assertEqual([(a[0], a[2]) for a in got], [("오늘 일정 알려 줘", True), ("엑셀 켜 줘", True)])
+        w.held("", None)
+        self.assertEqual(len(got), 2)
+
+    def test_pc_words_reach_the_pc(self):
+        w, did = self.w, []
+        old, holo.pcdo.run = holo.pcdo.run, lambda d: did.append(d.label) or "했습니다."
+        self.addCleanup(setattr, holo.pcdo, "run", old)
+        for text in ("크롬 앞으로 가져와 줘", "저장해 줘"):
+            self.assertTrue(w.command(text), text)
+            self.until(lambda: not w.core.busy.locked())
+        self.assertEqual(len(did), 2)
+        w.command("컴퓨터 꺼 줘")
+        self.until(lambda: w.confirm)
+        w.answer(False)
+        self.until(lambda: not w.core.busy.locked())
+        self.assertEqual(len(did), 2)                                      # 승인하지 않으면 끄지 않는다
+        self.assertEqual(w.split("크롬 앞으로 가져오고 아래로 내려 줘"), ["크롬 앞으로 가져와 줘", "아래로 내려 줘"])
+
+    def test_unknown_ai_step_is_skipped(self):
+        w, asked, said = self.w, [], []
+        w.core.ask = lambda t: asked.append(t)
+        w.say = lambda t, full=False: said.append(t)
+        w.command(holo.Step("세계 정복해 줘"))
+        self.assertEqual(asked, [])
+        self.assertIn("건너뜁니다", said[-1])
+
+    def test_mailbox_is_registered(self):
+        import screen
+        w, old = self.w, screen.address
+        screen.address = lambda: ("받은편지함 (3) - Chrome", "https://mail.example.com/in")
+        self.addCleanup(setattr, screen, "address", old)
+        keep, core.save_settings = core.save_settings, lambda s: None
+        self.addCleanup(setattr, core, "save_settings", keep)
+        self.assertIn("메일함으로 등록", w.keep_site("메일함"))
+        self.assertEqual((w.s["sites"]["메일함"], w.s["site_titles"]["메일함"]), ("https://mail.example.com/in", "받은편지함"))
+
     def test_chain_and_routine(self):
         w, ran, _ = self.hearing()
         self.assertEqual(w.split("메일 정리하고 오늘 일정 알려 줘"), ["메일 정리 해 줘", "오늘 일정 알려 줘"])
