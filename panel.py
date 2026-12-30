@@ -259,6 +259,7 @@ class Panel(QWidget):
         self.say = QLineEdit(placeholderText="말하듯 입력하고 Enter. 예: 내일 일정 알려 줘")
         self.say.returnPressed.connect(self.send)
         box.addLayout(row(self.say, button("실행", self.send, True), stretch=False))
+        box.addLayout(row(button("자가 진단: 안 될 때 까닭 찾기", lambda: self.use("진단해 줘", True)), button("방금 답 다시 보기", lambda: self.use("답 다시 보여 줘", True))))
         self.reply = label("", 14, "#FFD08A")
         self.reply.hide()
         box.addWidget(self.reply)
@@ -334,7 +335,8 @@ class Panel(QWidget):
         self.old.addItems([t for t, _ in self.reports])
         self.old.setVisible(len(self.reports) > 1)
         self.show_report(0)
-        self.open(1)
+        if self.isVisible():                           # 닫혀 있으면 열지 않는다. 요점은 팝업에 나오고 '자세히'를 누르면 열린다
+            self.go(1)
 
     def show_report(self, i):
         self.rep_title.setText(self.reports[i][0])
@@ -378,6 +380,16 @@ class Panel(QWidget):
         self.keep.setChecked(bool(self.w.s["wake"]))
         self.keep.toggled.connect(lambda on: self.w.set_ear(on))
         box.addWidget(self.keep)
+        greet = QCheckBox("부르면 '네, 말씀하세요'라고 목소리로 대답하기 (그동안 하는 말은 듣지 못합니다. 끄면 짧은 소리만 내고 바로 듣습니다)")
+        greet.setChecked(self.w.s["greet"])
+        greet.toggled.connect(lambda on: self.save(greet=on))
+        box.addWidget(greet)
+        self.rest = QComboBox()
+        for sec, name in ((1.0, "1초 · 빠르게"), (1.5, "1.5초 · 보통"), (2.0, "2초 · 천천히 말할 때"), (3.0, "3초 · 생각하며 말할 때")):
+            self.rest.addItem(name, sec)
+        self.rest.setCurrentIndex(max(0, self.rest.findData(self.w.s["pause"])))
+        self.rest.activated.connect(self.keep_pause)
+        box.addLayout(row(label("말을 멈춘 뒤 기다리는 시간", 13, wrap=False), self.rest))
         box.addStretch(1)
         self.fill()
 
@@ -396,6 +408,11 @@ class Panel(QWidget):
         for n in names:
             self.pick.addItem(n, n)
         self.pick.setCurrentIndex(max(0, self.pick.findData(self.w.s["mic"])))
+
+    def keep_pause(self):
+        self.save(pause=self.rest.currentData())
+        if self.w.ear:
+            self.w.ear.pause = max(.1, self.w.s["pause"] - .6)
 
     def choose(self):
         self.save(mic=self.pick.currentData())
@@ -431,7 +448,8 @@ class Panel(QWidget):
                     if tape:
                         x = np.concatenate(tape)
                         ear.mute_until = time.monotonic() + len(x) / 16000 + 1
-                        sd.play(x * min(8, .5 / max(1e-4, float(np.abs(x).max()))), 16000, blocking=True)
+                        with mic.SOUND:
+                            sd.play(x * min(8, .5 / max(1e-4, float(np.abs(x).max()))), 16000, blocking=True)
                 except Exception:
                     pass
             threading.Thread(target=sound, daemon=True).start()
@@ -543,7 +561,7 @@ class Panel(QWidget):
     def page_sync(self, box):
         self.title(box, "집 · 회사 맞추기", "두 PC가 같은 GitHub 저장소의 프로그램을 씁니다. 어느 PC에서든 업데이트를 누르면 같은 기능이 됩니다.")
         self.y_version = self.step(box, 1, "프로그램 버전", "새 버전을 받고, 필요한 부품을 설치한 뒤 자비스를 다시 켭니다. 내 설정, 메모, 일정, 등록한 목소리, 직접 추가한 업무는 그대로 둡니다.",
-                                   button("업데이트하고 다시 켜기", self.update_now, True), button("새 버전 확인", lambda: self.look_new(True)))
+                                   button("업데이트하고 다시 켜기", self.update_now, True), button("새 버전 확인", lambda: self.look_new(True)), button("받아 둔 ZIP 으로 업데이트", self.update_zip))
         self.auto = QCheckBox("새 버전이 나오면 쉬고 있을 때 스스로 업데이트하기")
         self.auto.setChecked(self.w.s["auto_update"])
         self.auto.toggled.connect(lambda on: self.save(auto_update=on))
@@ -579,14 +597,21 @@ class Panel(QWidget):
         num = lambda v: tuple(int(x) for x in re.findall(r"\d+", v))
         return bool(self.newest) and num(self.newest) > num(self.version())
 
-    def update_now(self):
+    def update_zip(self):
+        """GitHub 다운로드가 막힌 PC: 브라우저로 받은 ZIP 을 고른다"""
+        from PySide6.QtWidgets import QFileDialog
+        path = QFileDialog.getOpenFileName(self, "GitHub 에서 받은 ZIP", str(Path.home() / "Downloads"), "ZIP (*.zip)")[0]
+        if path:
+            self.update_now("zip", path)
+
+    def update_now(self, *how):
         def done(ok, _):
             if ok:
                 self.sync.appendPlainText("자비스를 다시 켭니다.")
                 self.w.restart()
             else:
                 self.sync.appendPlainText("업데이트하지 못했습니다. 위 내용을 확인해 주세요.")
-        self.run("update", box=self.sync, done=done)
+        self.run(*(how or ("update",)), box=self.sync, done=done)
 
     # ── 7 내 발음 학습 ──
     def page_learn(self, box):
@@ -604,7 +629,7 @@ class Panel(QWidget):
         self.l_missed = QVBoxLayout()
         self.l_missed.setSpacing(6)
         c.addLayout(self.l_missed)
-        c = self.card(box, "3. 정밀 귀", "뭉개진 발음도 더 잘 듣는 모델(약 940MB)을 받습니다. 모두 이 PC 안에서만 돌아가고, 메모리를 1~1.5GB 씁니다. 받은 뒤 자비스를 다시 켜면 적용됩니다.")
+        c = self.card(box, "3. 정밀 귀", "뭉개진 발음도 더 잘 듣는 모델(약 940MB)을 받습니다. 모두 이 PC 안에서만 돌아가고, 쓰는 동안 메모리를 1.6GB쯤 더 씁니다. 메모리가 넉넉하지 않은 PC에서는 부를 때만 올리고 5분 동안 말이 없으면 내려놓습니다.")
         self.l_precise = label("", 13, wrap=False)
         self.l_log = QPlainTextEdit(readOnly=True)
         self.l_log.setFixedHeight(84)
@@ -670,7 +695,7 @@ class Panel(QWidget):
         def work():
             better = ""
             try:
-                better = ear.precise.text(sound) if ear.precise and ear.precise.engine else ""
+                better = ear.precise.text(sound) if ear.precise and ear.precise.ready() else ""
             except Exception:
                 pass
             got, score = self.w.learner.guess([better, text], sound)
@@ -822,7 +847,7 @@ class Panel(QWidget):
             r, p = self.w.learner.report(), self.w.ear.precise if self.w.ear else None
             self.l_state.setText((f"최근 7일 동안 {r['times']}번 말씀하셨고, {r['direct']:.0%}는 바로, {r['asked']:.0%}는 한 번 되물어 알아들었습니다. " if r["times"] else "아직 기록이 없습니다. ")
                                  + f"배운 소리 {r['sounds']}개, 배운 발음 {r['words']}개.")
-            self.mark(self.l_precise, bool(p and p.engine) or None, "쓰는 중" if p and p.engine else "받음 · 다시 켜면 적용" if p and p.ready() else "아직 받지 않음")
+            self.mark(self.l_precise, bool(p and p.engine) or None, "쓰는 중" if p and p.engine else "받음 · 부르면 켜짐" if p and p.ready() else "아직 받지 않음")
         elif i == 4:
             mine = s["agent"] in ("copilot", "handoff")
             self.mark(self.p_company, (mine and not s["camera_allowed"]) or None, "적용됨" if mine and not s["camera_allowed"] else "집 PC 설정")

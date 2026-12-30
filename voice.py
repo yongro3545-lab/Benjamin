@@ -7,6 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
+from mic import SOUND
+
 # 제작사가 제공하는 목소리 10개의 번호
 PRESET = {"F1": 0, "F2": 1, "F3": 2, "F4": 3, "F5": 4, "M1": 5, "M2": 6, "M3": 7, "M4": 8, "M5": 9}
 # 이름: (섞는 비율, 설명, 말하기 속도)
@@ -94,6 +96,12 @@ class Voice:
         self.speaking, self.position = True, 0
         self.jobs.put((self.turn, text, name or self.name))
 
+    def chime(self):
+        """부른 것을 알아들었다는 짧은 소리. 말이 아니어서 이어지는 지시를 가리지 않는다"""
+        self.turn += 1
+        self.speaking, self.level = False, 0.0
+        self.jobs.put((self.turn, None, None))
+
     def stop(self):
         self.turn += 1
         self.speaking, self.level = False, 0.0
@@ -122,6 +130,16 @@ class Voice:
             if turn != self.turn:
                 continue
             made = queue.Queue(maxsize=2)
+            if text is None:
+                t = np.arange(int(24000 * .16)) / 24000
+                made.put((0, 0, (.12 * np.sin(2 * np.pi * np.where(t < .07, 880, 1175) * t) * np.minimum(1, np.minimum(t, .16 - t) / .012)).astype(np.float32), 24000))
+                made.put(None)
+                try:
+                    self.play(turn, made)
+                except Exception as e:
+                    self.error = f"{type(e).__name__}: {e}"
+                continue
+            self.error = ""
 
             def produce():
                 for start, s in split(text):
@@ -149,12 +167,17 @@ class Voice:
 
     def play(self, turn, made):
         import sounddevice as sd
+        first = made.get()                             # 첫 문장이 만들어진 뒤에 장치를 잡는다
+        with SOUND:
+            self._play(sd, turn, made, first)
+
+    def _play(self, sd, turn, made, item):
         out = None
         try:
-            while turn == self.turn and (item := made.get()) is not None:
+            while turn == self.turn and item is not None:
                 start, length, x, rate = item
                 if out is None:
-                    out = sd.OutputStream(samplerate=rate, channels=1, dtype="float32", latency="low")
+                    out = sd.OutputStream(samplerate=rate, channels=1, dtype="float32", latency="high")
                     out.start()
                 step = rate // 40
                 for i in range(0, len(x), step):
@@ -166,6 +189,7 @@ class Voice:
                     self.position = start + round(length * (i + len(b)) / len(x))
                     out.write(b[:, None])
                 out.write(np.zeros((rate // 6, 1), np.float32))
+                item = made.get()
         finally:
             if out is not None:
                 out.stop()

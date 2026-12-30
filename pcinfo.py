@@ -434,4 +434,4 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     what, rest = sys.argv[1], " ".join(sys.argv[2:])
     print({"apps": lambda: apps(rest), "work": work, "schedule": lambda: schedule(rest), "mail": lambda: mail(rest), "usage": usage,
-           "look": lambda: look(rest), "brief": brief, "day": day}[what]())
+           "outlook": lambda: "연결됨" if outlook()[0] is not None else outlook()[1] or "없음", "look": lambda: look(rest), "brief": brief, "day": day}[what]())

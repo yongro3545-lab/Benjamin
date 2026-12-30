@@ -62,7 +62,8 @@ class Test(unittest.TestCase):
     def test_read_task(self):
         self.w.command("11월 판매 현황")
         self.until(lambda: self.w.scene.state == "done")
-        self.assertIn("11월", "".join(self.w.scene.lines))
+        self.assertIn("11월", self.w.popup.past[0]["text"])
+        self.assertTrue(self.w.popup.isVisible())
         self.assertTrue(self.w.ghost)
 
     def test_gold_only_at_special_moments(self):
@@ -76,14 +77,59 @@ class Test(unittest.TestCase):
         self.run_for(.5)
         self.assertEqual(s.gold, 0)
 
-    def test_answer_appears_while_speaking(self):
-        s = self.w.scene
-        self.w.say("가" * 40)
-        self.run_for(.6)
-        self.assertTrue(s.speaking)
-        self.assertLess(s.read, 12)
-        s.read = 100
-        self.until(lambda: not s.speaking)
+    def test_answer_goes_to_popup_not_captions(self):
+        w = self.w
+        w.asked = "이번 달 실적 알려 줘"
+        w.say("전월보다 12.5% 늘었습니다. 부산이 가장 많습니다. 대구는 줄었습니다.")
+        self.assertEqual(w.scene.lines, [])
+        self.assertEqual((w.popup.head.text(), w.popup.items.count(), w.popup.asked.text()), ("전월보다 12.5% 늘었습니다.", 2, "이번 달 실적 알려 줘"))
+        w.say("소리를 줄였습니다.")                                 # 한마디는 팝업을 바꾸지 않는다
+        self.assertEqual((w.popup.head.text(), "".join(w.scene.lines)), ("전월보다 12.5% 늘었습니다.", "소리를 줄였습니다."))
+
+    def test_popup_outlives_the_orb(self):
+        w = self.w
+        w.say("첫째 답입니다. 항목입니다.")
+        w.say("둘째 답입니다. 항목입니다.")
+        w.sleep()
+        self.assertTrue(w.popup.isVisible() and not w.isVisible())
+        w.popup.older()
+        self.assertEqual(w.popup.head.text(), "첫째 답입니다.")
+        w.popup.left, w.popup.seen = .1, time.monotonic() - 5
+        w.popup.pin.setChecked(True)
+        w.popup.count()
+        self.assertTrue(w.popup.isVisible())
+        w.popup.pin.setChecked(False)
+        w.popup.seen = time.monotonic() - 5
+        w.popup.count()
+        self.assertFalse(w.popup.isVisible())
+
+    def test_report_waits_behind_the_popup(self):
+        w = self.w
+        w.asked = "메일 정리해 줘"
+        w.on_core("report", ("메일 정리", "■ 자료 요청\n   김부장 · 12-30\n   기한: 31일까지"))
+        w.on_core("answer", "읽지 않은 메일은 1통입니다. 자세한 내용은 화면에 정리했습니다.")
+        self.assertFalse(w.panel.isVisible())
+        self.assertEqual(w.popup.items.count(), 1)
+        w.popup.detail()
+        self.assertEqual((w.panel.isVisible(), w.panel.stack.currentIndex(), len(w.panel.reports)), (True, 1, 1))
+        w.panel.close()
+
+    def test_question_during_work_is_kept(self):
+        w, ran, _ = self.hearing()
+        w.core.busy.acquire()
+        w.called("내일 일정 알려 줘", None)
+        self.assertEqual(w.queue, ["내일 일정 알려 줘"])
+        w.core.busy.release()
+        self.until(lambda: ran == ["내일 일정 알려 줘"])
+
+    def test_one_bad_event_does_not_stop_the_rest(self):
+        w, notes = self.w, []
+        note, holo.guard.note = holo.guard.note, lambda *a: notes.append(a)
+        self.addCleanup(setattr, holo.guard, "note", note)
+        w.events.put(("state", None))
+        w.events.put(("answer", "이어서 됩니다"))
+        self.until(lambda: "이어서" in "".join(w.scene.lines))
+        self.assertEqual(len(notes), 1)
 
     def test_motion_has_no_jumps(self):
         """상태가 바뀌어도 회전과 표면 물결이 한 프레임에 크게 움직이지 않는다"""
@@ -276,7 +322,7 @@ class Test(unittest.TestCase):
             for name, say, _, need, _ in items:
                 if need == "ai" or say in ("소리 줄여 줘", "엑셀 열어 줘", "보고서 파일 찾아 줘"):
                     continue
-                w.say = lambda t: None
+                w.say = lambda t, full=False: None
                 t = say.replace(" ", "")
                 score = sorted((sum(len(k) for k in x["keywords"] if k.replace(" ", "") in t), n) for n, x in tools.items())
                 w.queue = []
@@ -318,7 +364,7 @@ class Test(unittest.TestCase):
         self.until(lambda: w.ear.listen_until > 0)
         w.on_ear("command", "11월 판매 현황 알려줘", None)
         self.until(lambda: w.scene.state == "done")
-        self.assertIn("11월", "".join(w.scene.lines))
+        self.assertIn("11월", w.popup.past[0]["text"])
 
     def test_called_with_command_in_one_breath(self):
         self.fake_ear()
@@ -326,7 +372,7 @@ class Test(unittest.TestCase):
         wav.write_bytes(b"x")
         self.w.on_ear("called", "10월 판매 현황 알려줘", str(wav))
         self.until(lambda: self.w.scene.state == "done")
-        self.assertIn("10월", "".join(self.w.scene.lines))
+        self.assertIn("10월", self.w.popup.past[0]["text"])
         self.assertFalse(wav.exists())                             # 녹음은 남기지 않는다
 
     def test_called_never_approves(self):

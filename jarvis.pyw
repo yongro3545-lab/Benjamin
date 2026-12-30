@@ -5,15 +5,21 @@ Ctrl+Alt+J  조작 모드 켜기/끄기 (끄면 마우스가 홀로그램을 통
 Ctrl+Alt+H  숨기기/보이기          Ctrl+Alt+Space  말로 지시하기
 평소에는 화면에 없다. "벤자민"이라고 부르면 나타나고, 할 일이 끝나면 스스로 사라진다.
 """
+import sys
+
+if __name__ == "__main__" and "--child" not in sys.argv:      # 지킴이: 자비스가 갑자기 죽으면 기록하고 다시 켠다 (무거운 부품을 읽기 전)
+    import guard
+    sys.exit(guard.watch(__file__))
+
 import ctypes
 import collections
 import math
 import os
 import re
 import queue
-import sys
 import threading
 import time
+import traceback
 import urllib.parse
 from pathlib import Path
 
@@ -27,11 +33,14 @@ import agenda
 import extra
 import core as C
 from gesture import HandCamera
+import guard
 import panel
+import summary
 import voice
 from voice import VOICES, Voice
+from popup import Popup
 from learner import MAYBE, NO, SURE, YES, Learner, near, plain
-from wake import Ear, Precise, clean, match
+from wake import Ear, Precise, clean, match, roomy
 
 BASE = Path(__file__).resolve().parent
 WINDOWS = sys.platform == "win32"
@@ -800,6 +809,8 @@ class Hologram(QWidget):
         self.set_size(settings["size"])
         area = QApplication.primaryScreen().availableGeometry()
         self.move(area.right() - self.width() - 10, area.center().y() - self.height() // 2)
+        if settings["place"] and any(x.availableGeometry().contains(QPoint(*settings["place"])) for x in QApplication.screens()):
+            self.move(QPoint(*settings["place"]) - self.rect().center())
         self.scene.status = pc_status()
         self.clock = time.monotonic()
         self.timer = QTimer(self, timeout=self.tick, interval=25)
@@ -809,6 +820,8 @@ class Hologram(QWidget):
         if settings["wake"] is not None:
             self.set_ear(settings["wake"], False)
         self.panel, self.briefed = None, ""
+        self.popup, self.asked, self.found = Popup(self, settings["popup_sec"]), "", ("", "")
+        self.busy_since, self.paint_ms, self.awake, self.last_talk = 0.0, 8.0, False, 0.0
         self.asking, self.queue, self.last_run, self.strict, self.follow_until = None, [], None, False, 0.0
         self.missed, self.dictating, self.alerts, self.files_seen = collections.deque(maxlen=12), None, [], None
         self.make_learner()
@@ -922,6 +935,7 @@ class Hologram(QWidget):
             self.entry.clear()
 
     def command(self, text):
+        self.asked, self.found = text, ("", "")
         if self.local(text):
             return True
         if self.recorder.active or not self.core.submit(self.core.ask, text):
@@ -946,6 +960,13 @@ class Hologram(QWidget):
         elif re.fullmatch(r"(자비스|프로그램|벤자민)?(를|을)?업데이트(를|좀)?(해|시작해|받아)?(줘|주세요)?", t):
             self.board(5)
             self.panel.update_now()
+        elif re.fullmatch(r"(자비스|벤자민|자가|프로그램|기능|마이크)?(를|을)?(자가)?진단(을|를|결과)?(해|시작해|시작|보여|알려)?(줘|주세요|봐)?", t):
+            self.core.submit(self.diagnose)
+        elif re.fullmatch(r"(방금|이전|아까|마지막)?(답|대답|답변)(을|를)?(다시|한번더)?(보여|띄워|열어)(줘|주세요)?", t):
+            if self.popup.past:
+                self.popup.draw(0)
+            else:
+                self.say("아직 보여 드릴 답이 없습니다.")
         elif self.dictating and re.fullmatch(r"받아쓰기(를)?(끝|그만|종료|멈춰|완료)(내|해|내줘|해줘)?", t):
             self.dictate(False)
         elif re.fullmatch(r"받아쓰기(를)?(시작|켜|해)(해)?(줘|주세요)?", t):
@@ -965,7 +986,7 @@ class Hologram(QWidget):
         elif answer := extra.calc(text):
             self.scene.set_state("done", "계산")
             self.say(answer)
-        elif "마이크" in t and any(k in t for k in ("점검", "확인", "설정", "테스트", "맞추", "맞춰")):
+        elif "마이크" in t and "진단" not in t and any(k in t for k in ("점검", "확인", "설정", "테스트", "맞추", "맞춰")):
             self.open_mic()
         elif re.search(r"(일정|스케줄|알림).{0,4}(취소|지워|삭제)", t):
             self.scene.set_state("done", "일정")
@@ -976,6 +997,12 @@ class Hologram(QWidget):
         elif re.search(r"(뒤|후|이따|시|분|반)에?.{0,16}(알려|알람|깨워)", t) and "일정" not in t and agenda.read(text)[1]:
             self.scene.set_state("done", "알림")
             self.say(agenda.add(text, alarm=True))
+        elif (m := re.fullmatch(r"(?:자비스|벤자민|너|화면|창|위치)?(?:를|을|좀)?(왼쪽|오른쪽|가운데|중앙)?(위|아래)?(?:쪽)?(?:에|으로|로)?(?:좀)?(?:옮겨|이동해?|비켜|가)(?:줘|주세요|봐)?", t)) and (m[1] or m[2]):
+            self.go_to(m[1], m[2])
+        elif m := re.fullmatch(r"(?:자비스|벤자민|너|화면|창)?(?:를|을|좀)?(?:더|좀)?(작게|크게)(?:해|보여|만들어)?(?:줘|주세요)?", t):
+            self.set_size(self.width() * (1.25 if m[1] == "크게" else .8))
+            self.keep_place()
+            self.scene.set_state("done", "크기를 바꿨습니다")
         elif re.search(r"(소리|볼륨|음량|음소거)", t) and re.search(r"(키워|올려|높여|크게|줄여|낮춰|작게|음소거)", t):
             self.volume("mute" if "음소거" in t else "up" if re.search(r"(키워|올려|높여|크게)", t) else "down")
         elif "화면" in t and re.search(r"(잠가|잠궈|잠금|잠그)", t):
@@ -983,12 +1010,13 @@ class Hologram(QWidget):
                 ctypes.windll.user32.LockWorkStation()
         elif "복사" in t and "읽어" in t:
             self.scene.set_state("done", "복사한 글")
-            self.say(QApplication.clipboard().text().strip()[:600] or "복사해 둔 글이 없습니다.")
+            self.say(QApplication.clipboard().text().strip()[:600] or "복사해 둔 글이 없습니다.", full=True)
         elif m := HAND.fullmatch(text.strip()):
             self.core.submit(self.hand_over, m[1])
         elif "카메라" in t and any(k in t for k in ("켜", "꺼", "끄")):
             self.set_camera("켜" in t)
         elif CLOSE.fullmatch(t):
+            self.popup.close_now()
             self.sleep()
         elif STOP.fullmatch(t):
             if self.voice:
@@ -1099,7 +1127,7 @@ class Hologram(QWidget):
                 while (item := box.get()) is not None:
                     text, wav = item
                     try:
-                        better = ear.precise.text(C.samples(wav)) if ear.precise and ear.precise.engine else ""
+                        better = ear.precise.text(C.samples(wav)) if ear.precise and ear.precise.on and ear.precise.ready() else ""
                     except Exception:
                         better = ""
                     self.drop(wav)
@@ -1139,6 +1167,20 @@ class Hologram(QWidget):
                     self.events.put(("alert", said))
             threading.Thread(target=look, daemon=True).start()
 
+    def go_to(self, side, height):
+        area = QApplication.primaryScreen().availableGeometry()
+        x = {"왼쪽": area.left() - self.width() // 5, "오른쪽": area.right() - self.width() * 4 // 5, None: self.x()}.get(side, area.center().x() - self.width() // 2)
+        y = {"위": area.top() - self.height() // 6, "아래": area.bottom() - self.height() * 5 // 6}.get(height, self.y() if side else area.center().y() - self.height() // 2)
+        self.move(x, y)
+        self.keep_place()
+        self.scene.set_state("done", "자리를 옮겼습니다")
+
+    def keep_place(self):
+        """옮긴 자리와 크기를 기억한다"""
+        c = self.geometry().center()
+        self.s.update(place=[c.x(), c.y()], size=self.width())
+        C.save_settings(self.s)
+
     def volume(self, way):
         if WINDOWS:
             key = {"mute": 0xAD, "down": 0xAE, "up": 0xAF}[way]
@@ -1172,9 +1214,9 @@ class Hologram(QWidget):
                 return url
         return None
 
-    def restart(self):
+    def restart(self, board=True):
         import subprocess
-        subprocess.Popen([sys.executable, str(BASE / "jarvis.pyw"), "--wait", "--board"], cwd=BASE)
+        subprocess.Popen([sys.executable, str(BASE / "jarvis.pyw"), "--wait", *(["--board"] if board else [])], cwd=BASE)
         QApplication.instance().quit()
 
     def new_version(self):
@@ -1194,6 +1236,8 @@ class Hologram(QWidget):
 
     def remind(self):
         """시간이 된 일정과 알림을 나타나서 말해 준다. 다른 일을 하는 중이면 끝난 뒤에 알린다"""
+        if getattr(self.ear, "precise", None):
+            self.ear.precise.rest()
         if self.confirm or self.core.busy.locked() or self.waiting or (self.voice and self.voice.speaking):
             return
         now = agenda.dt.datetime.now()
@@ -1255,11 +1299,13 @@ class Hologram(QWidget):
             self.ear_token = token
             self.ear = Ear(BASE / "models" / "ear", self.s["wake_words"], lambda *a: self.events.put(("ear", (token, *a))),
                            self.s["mic"], self.s["wake_heard"], not on)
+            self.ear.pause = max(.1, self.s["pause"] - .6)      # 말소리 감지기가 이미 0.6초를 기다린다
             self.ear.is_job = lambda t: max((near(t, p) for p in self.learner.phrases), default=0) >= .88
             self.ear.start()
             self.ear.precise = Precise(BASE / "models" / "precise", self.s["wake_words"])
-            if self.s["precise"]:
-                threading.Thread(target=self.ear.precise.load, daemon=True).start()
+            self.ear.precise.on = bool(self.s["precise"])
+            if roomy():
+                self.ear.precise.warm()
 
     def appear(self):
         self.leaving, self.quiet_since = 0.0, time.monotonic()
@@ -1267,7 +1313,7 @@ class Hologram(QWidget):
             self.scene.boot = 0.0                      # 입자가 모여 구체가 만들어지며 나타난다
             self.clock = time.monotonic()
             self.show()
-        self.timer.setInterval(25)
+        self.timer.setInterval(33)
 
     def sleep(self):
         """숨지만 끝나지는 않는다. 이름을 부르면 다시 나타난다"""
@@ -1304,10 +1350,19 @@ class Hologram(QWidget):
 
     def called(self, rest, wav):
         self.appear()
+        if getattr(self.ear, "precise", None):
+            self.ear.precise.warm()
         if self.confirm or self.core.busy.locked():
             self.drop(wav)
             if STOP.fullmatch(rest.replace(" ", "")):          # 일하는 중에도 말로 멈출 수 있다
                 self.local("멈춰")
+            elif self.confirm:
+                self.note("승인이나 취소 버튼을 먼저 눌러 주세요.")
+            elif rest and len(self.queue) < 3:                 # 버리지 않고 기억했다가 이어서 한다
+                self.queue.append(rest)
+                self.note(f"이어서 하겠습니다: {rest}")
+            else:
+                self.note("앞의 일을 하고 있습니다. 멈추려면 '벤자민, 멈춰'라고 하세요.")
             return
         self.scene.celebrate()
         if rest:
@@ -1322,8 +1377,10 @@ class Hologram(QWidget):
         self.scene.set_state("listening", "네, 말씀하세요")
         self.scene.show_lines([])
         self.waiting = -1.0                            # 대답을 마친 뒤부터 기다리는 시간을 센다
-        if self.voice:
+        if self.voice and self.s["greet"]:
             self.voice.say("네, 말씀하세요.")
+        elif self.voice:
+            self.voice.chime()                         # 목소리로 대답하면 그동안 이어 하는 말을 놓친다
 
     @staticmethod
     def drop(wav):
@@ -1341,7 +1398,7 @@ class Hologram(QWidget):
     def known(self, text):
         """정해진 말인지 (글자 그대로)"""
         t = text.replace(" ", "")
-        return any(k.replace(" ", "") in t for x in self.core.tools.values() for k in x.get("keywords", []))
+        return any(C.fits(k, t) for x in self.core.tools.values() for k in x.get("keywords", []))
 
     def split(self, text):
         """'메일 정리하고 일정 알려 줘'처럼 이어 말한 지시를 나눈다. 하나라도 모르는 말이면 나누지 않는다"""
@@ -1459,7 +1516,7 @@ class Hologram(QWidget):
             self.waiting = -1.0
         elif strict:
             self.scene.set_state("idle", "무엇을 도와드릴까요?")
-        elif texts and self.s["agent"] and len(plain(texts[0])) >= 4:
+        elif texts and len(plain(texts[0])) >= 4:            # 연결된 AI 가 없다: 못 들은 것이 아니라 할 수 없는 말임을 알린다
             self.command(texts[0])
         else:
             self.miss(texts, sound, "잘 알아듣지 못했습니다. 다시 한 번 말씀해 주세요." if texts else "말소리를 알아듣지 못했습니다.")
@@ -1498,6 +1555,13 @@ class Hologram(QWidget):
     def on_ear(self, kind, text, wav):
         if kind == "name":
             self.core.log("name", heard=text, loud=round(self.ear.loudest, 3) if self.ear else 0)
+        elif kind == "hearing":                          # 아직 말하는 중: 듣고 있음을 바로 보여 준다
+            if not self.core.busy.locked() and not self.confirm:
+                self.appear()
+                if self.ear.precise:
+                    self.ear.precise.warm()
+                self.scene.set_state("listening", "듣고 있습니다")
+                self.note(text[-120:], me=True)
         elif kind == "dictate":
             if self.dictating:
                 self.dictating.put((text, wav))
@@ -1564,13 +1628,41 @@ class Hologram(QWidget):
         if self.confirm:
             self.core.answer_confirm(self.confirm, ok)
 
-    def say(self, text):
-        """글자를 실제 목소리에 맞춰 드러낸다. 음성이 없으면 읽는 속도로 드러낸다"""
-        text = text[:600]
-        self.scene.speak(self.wrap(text))
-        self.spoken = text
+    def say(self, text, full=False):
+        """요점은 팝업에 정리해 띄우고, 소리로는 결론부터 짧게 말한다. 한마디 안내는 팝업 없이 구체 아래에만 쓴다"""
+        text = text.strip()
+        title, report = self.found
+        self.found = ("", "")
+        if report or len(text) > 44 or len(summary.sentences(text)) > 1:
+            self.scene.speak([])
+            self.popup.show_answer(text, self.asked, title, report)
+        else:
+            self.scene.speak(self.wrap(text)[:3])
+            self.scene.read = 1e8                      # 글자가 흘러가지 않고 한 번에 보인다
+        self.quiet_since = time.monotonic()
+        self.spoken = text[:600] if full else summary.speech(text)
         if self.voice:
-            self.voice.say(text)
+            self.voice.say(self.spoken)
+
+    def talking(self):
+        """대답하거나 일하는 중인지 (팝업이 스스로 닫히는 시간을 멈춘다)"""
+        return bool(self.voice and self.voice.speaking or self.core.busy.locked() or self.waiting)
+
+    def show_detail(self, title, text):
+        if self.panel is None:
+            self.panel = panel.Panel(self)
+        if not self.panel.reports or self.panel.reports[0] != (title, text):
+            self.panel.report(title, text)
+        self.board(1)
+
+    def diagnose(self):
+        """실제로 하나씩 해 보고 무엇이 막혔는지 알려 준다"""
+        import doctor
+        self.core.emit("state", ("acting", "하나씩 확인하고 있습니다"))
+        said, body = doctor.examine(self)
+        self.core.emit("report", ("자가 진단 결과", body))
+        self.core.ok = True
+        return said
 
     def follow_voice(self, now):
         s, v = self.scene, self.voice
@@ -1579,22 +1671,24 @@ class Hologram(QWidget):
         if self.ear and live:
             self.ear.mute_until = now + .35
         if self.waiting == -1.0 and not live:
-            self.waiting = now + 8
+            self.waiting = now + 10
             if self.ear:
+                self.ear.hold = True
                 self.ear.listen_until = self.waiting + 6     # 8초 안에 시작한 말은 끝까지 듣는다
-        elif self.waiting > 0 and now > self.waiting + 6:
+        elif self.waiting > 0 and now > self.waiting + 6 and not getattr(self.ear, "hearing", False):
             self.waiting, self.asking = 0.0, None
             s.set_state("idle", "무엇을 도와드릴까요?")
         if not s.speaking:
             return
         total = sum(map(len, s.lines))
         if live:
-            s.read = max(s.read, total * v.position / max(1, len(self.spoken)))
+            pass
         elif v or s.read >= total + 6:
             s.speaking, s.read = False, 1e9
             if s.state == "done":
                 s.title = "무엇을 도와드릴까요?"
             if self.s["follow"] and self.ear and not self.waiting and not self.asking and not self.queue and self.isVisible():
+                self.ear.hold = False
                 self.follow_until = now + 7                  # 이름을 다시 부르지 않고 이어서 말할 수 있는 시간
                 self.ear.listen_until = now + 7
 
@@ -1797,6 +1891,8 @@ class Hologram(QWidget):
             self.move(e.globalPosition().toPoint() - self.drag)
 
     def mouseReleaseEvent(self, _):
+        if self.drag is not None:
+            self.keep_place()
         self.drag = None
 
     def mouseDoubleClickEvent(self, e):
@@ -1824,31 +1920,61 @@ class Hologram(QWidget):
     def tick(self):
         now = time.monotonic()
         dt, self.clock = min(.1, now - self.clock), now
-        latest = {}
         while not self.events.empty():
             kind, d = self.events.get()
-            if kind == "hand":
-                if self.camera and d[0] is self.cam_token:
-                    self.on_hand(*d[1:])
-            elif kind == "ear":
-                if self.ear and d[0] is self.ear_token:
-                    self.on_ear(*d[1:])
-                else:
-                    self.drop(d[3])
-            elif kind == "camfail":
-                if self.camera and d[0] is self.cam_token:
-                    self.set_camera(False)
-                    self.scene.set_state("error", "카메라를 쓸 수 없습니다")
-                    self.note(d[1])
-            else:
-                self.on_core(kind, d)
+            try:
+                self.handle(kind, d)
+            except Exception:                              # 한 가지가 잘못돼도 나머지는 계속한다
+                guard.note("화면 처리 오류", traceback.format_exc())
+                self.scene.set_state("error", "처리하지 못했습니다")
         if self.recorder.active and now - self.record_since > C.MAX_RECORD_SEC:
             self.finish_talk()
         s = self.scene
         self.follow_voice(now)
         self.next_step()
+        self.stay_awake(now)
         if not self.isVisible():
             return
+        if s.state in ("thinking", "acting") and now - self.busy_since > 10:
+            s.show_lines([f"{int(now - self.busy_since)}초째 하고 있습니다. 멈추려면 '벤자민, 멈춰'"])
+        self.draw(now, dt)
+
+    def stay_awake(self, now):
+        """듣고, 일하고, 말하는 동안에는 모니터가 꺼지지 않게 한다. 끝나면 바로 Windows 설정대로 돌려놓는다"""
+        if self.scene.state not in ("thinking", "acting"):
+            self.busy_since = now
+        talking = self.talking()
+        if talking:
+            self.last_talk = now
+        on = talking or self.popup.isVisible() and now - self.last_talk < 180      # 팝업을 읽는 동안
+        if on != self.awake:
+            self.awake = on
+            if WINDOWS:
+                if on:                                     # 이미 꺼진 모니터는 마우스가 움직여야 켜진다
+                    ctypes.windll.user32.mouse_event(1, 0, 1, 0, 0)
+                    ctypes.windll.user32.mouse_event(1, 0, -1, 0, 0)
+                ctypes.windll.kernel32.SetThreadExecutionState(0x3)                 # 꺼지기까지의 시간을 처음부터 다시 센다
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | (0x3 if on else 0))
+
+    def handle(self, kind, d):
+        if kind == "hand":
+            if self.camera and d[0] is self.cam_token:
+                self.on_hand(*d[1:])
+        elif kind == "ear":
+            if self.ear and d[0] is self.ear_token:
+                self.on_ear(*d[1:])
+            else:
+                self.drop(d[3])
+        elif kind == "camfail":
+            if self.camera and d[0] is self.cam_token:
+                self.set_camera(False)
+                self.scene.set_state("error", "카메라를 쓸 수 없습니다")
+                self.note(d[1])
+        else:
+            self.on_core(kind, d)
+
+    def draw(self, now, dt):
+        s = self.scene
         s.step(dt)
         pos = QCursor.pos()
         s.hot = self.hit_at(pos)
@@ -1875,8 +2001,10 @@ class Hologram(QWidget):
         elif kind == "report":
             if self.panel is None:
                 self.panel = panel.Panel(self)
+            self.found = tuple(d)
             self.panel.report(*d)
         elif kind == "answer":
+            self.quiet_since = time.monotonic()
             self.close_files()
             if self.panel and self.panel.isVisible():
                 self.panel.told(d)
@@ -1909,10 +2037,17 @@ class Hologram(QWidget):
         self.controls()
 
     def paintEvent(self, _):
+        t = time.perf_counter()
         p = QPainter(self)
         self.scene.paint(p, self.width(), self.s["opacity"] * self.fade * (1 - self.leaving))
+        p.end()
+        self.paint_ms += ((time.perf_counter() - t) * 1000 - self.paint_ms) * .1
+        want = int(max(33, min(100, self.paint_ms * 3)))          # 느린 PC 에서는 그림을 덜 그려 듣기와 말하기에 양보한다
+        if abs(want - self.timer.interval()) > 6 and self.isVisible():
+            self.timer.setInterval(want)
 
     def shutdown(self):
+        self.popup.close_now()
         self.core.stop()
         if self.ear:
             self.ear.running = False
@@ -1996,6 +2131,8 @@ def tray(app, w):
     for key, label in ({**C.brain.MODES, **{k: n + "만" for k, n in C.brain.NAMES.items()}, "": "사용 안 함"}).items():
         minds[key] = who.addAction(label, lambda k=key: (w.s.__setitem__("agent", k), C.save_settings(w.s)))
         minds[key].setCheckable(True)
+    menu.addAction("자가 진단 (안 될 때)", lambda: (w.appear(), w.command("진단해 줘")))
+    menu.addAction("방금 답 다시 보기", lambda: w.command("답 다시 보여 줘"))
     menu.addAction("설치 대시보드 열기", lambda: __import__("subprocess").Popen([sys.executable, str(BASE / "setup.pyw")], cwd=BASE))
     menu.addAction("업무 현황판 열기", lambda: w.core.share("open") if w.core.shared() else w.say("현황판이 아직 연결되지 않았습니다. 설치 대시보드에서 연결해 주세요."))
     app._share = QTimer()                                  # 다른 PC의 기록을 5분마다 받는다
@@ -2038,6 +2175,7 @@ def tray(app, w):
 def main():
     if "--wait" in sys.argv:                               # 업데이트 뒤 다시 켤 때: 앞의 자비스가 닫히기를 기다린다
         time.sleep(3)
+    guard.listen()
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     box = []
@@ -2057,11 +2195,14 @@ def main():
     box.append(w)
     if "--board" in sys.argv or "--mic" in sys.argv or "--learn" in sys.argv:
         QTimer.singleShot(800, lambda: w.board(2 if "--mic" in sys.argv else 6 if "--learn" in sys.argv else 0))
-    if "--show" in sys.argv:
+    if "--show" in sys.argv and not guard.revived():
         w.appear()
     else:
         w.timer.setInterval(120)
-        app._tray[0].showMessage("자비스가 기다리고 있습니다", f"'{w.s['wake_words'][0]}'이라고 부르세요. 단축키는 Ctrl+Alt+Space 입니다.", QSystemTrayIcon.Information, 5000)
+        if guard.revived():
+            app._tray[0].showMessage("자비스를 다시 켰습니다", "갑자기 꺼져서 다시 시작했습니다. '벤자민, 진단해 줘'라고 하시면 기록을 보여 드립니다.", QSystemTrayIcon.Warning, 8000)
+        else:
+            app._tray[0].showMessage("자비스가 기다리고 있습니다", f"'{w.s['wake_words'][0]}'이라고 부르세요. 단축키는 Ctrl+Alt+Space 입니다.", QSystemTrayIcon.Information, 5000)
     if keys.failed:
         w.scene.lines = ["단축키를 다른 프로그램이 쓰고 있어 작업 표시줄 아이콘으로 조작합니다"]
     return app.exec()
