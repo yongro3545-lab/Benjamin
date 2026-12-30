@@ -272,7 +272,7 @@ def calc(text):
     for a, b in (("곱하기", "*"), ("나누기", "/"), ("더하기", "+"), ("빼기", "-"), ("×", "*"), ("÷", "/")):
         t = t.replace(a, b)
     m = re.search(r"\d+(?:\.\d+)?(?:\s*[-+*/]\s*\d+(?:\.\d+)?)+", t)
-    if not m or not re.search(r"(은|는|이|얼마|계산|=|\?)", text):
+    if not m or not re.search(r"(은|는|이|얼마|계산|=|\?|곱하기|나누기|더하기|빼기)", text):
         return None
     parts = re.findall(r"\d+(?:\.\d+)?|[-+*/]", m[0])
     nums, ops = [float(parts[0])], []
