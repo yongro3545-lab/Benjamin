@@ -26,6 +26,7 @@ def choose(rows, words=()):
 def text_of(handle, wait=4.0):
     import comtypes
     import comtypes.client
+    comtypes.CoInitialize()                            # 화면 쪽이 아닌 다른 흐름에서 불러도 되게 한다
     comtypes.client.GetModule("UIAutomationCore.dll")
     from comtypes.gen import UIAutomationClient as U
     uia = comtypes.client.CreateObject(U.CUIAutomation, interface=U.IUIAutomation)
@@ -80,6 +81,7 @@ def address():
         return "", ""
     import comtypes
     import comtypes.client
+    comtypes.CoInitialize()                            # 화면 쪽이 아닌 다른 흐름에서 불러도 되게 한다
     comtypes.client.GetModule("UIAutomationCore.dll")
     from comtypes.gen import UIAutomationClient as U
     uia = comtypes.client.CreateObject(U.CUIAutomation, interface=U.IUIAutomation)

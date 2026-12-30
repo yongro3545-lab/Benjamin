@@ -1107,7 +1107,7 @@ class Hologram(QWidget):
         if d.ask and not self.core.confirm(d.label, "저장하지 않은 파일이 있으면 먼저 저장해 주세요."):
             return "승인되지 않아 하지 않았습니다."
         said = pcdo.run(d)
-        self.core.log("pc", kind=d.kind, name=d.label)         # 입력한 글은 남기지 않는다
+        self.core.log("pc", what=d.kind, name=d.label)         # 입력한 글은 남기지 않는다
         self.core.ok = True
         self.events.put(("did", said))
         return ""
@@ -1118,13 +1118,20 @@ class Hologram(QWidget):
         self.setWindowOpacity(0)
 
         def go():
-            folder = Path(QStandardPaths.writableLocation(QStandardPaths.PicturesLocation) or BASE / "output") / "자비스"
-            folder.mkdir(parents=True, exist_ok=True)
-            path = folder / f"화면 {time.strftime('%Y-%m-%d %H%M%S')}.png"
-            ok = QApplication.primaryScreen().grabWindow(0).save(str(path))
+            picture, ok, path = QApplication.primaryScreen().grabWindow(0), False, None
+            # Windows 의 랜섬웨어 방지가 사진 폴더를 막는 PC 에서는 자비스 폴더에 저장한다
+            for folder in (Path(QStandardPaths.writableLocation(QStandardPaths.PicturesLocation) or BASE / "output") / "자비스", BASE / "output" / "캡처"):
+                try:
+                    folder.mkdir(parents=True, exist_ok=True)
+                    path = folder / f"화면 {time.strftime('%Y-%m-%d %H%M%S')}.png"
+                    ok = picture.save(str(path))
+                except OSError:
+                    ok = False
+                if ok:
+                    break
             self.setWindowOpacity(1)
             self.scene.set_state("done" if ok else "error", "화면을 저장했습니다" if ok else "저장하지 못했습니다")
-            self.note(f"사진 폴더의 자비스 폴더에 저장했습니다: {path.name}" if ok else "사진 폴더에 저장하지 못했습니다.")
+            self.note(f"{path.parent} 에 저장했습니다." if ok else "사진 폴더와 자비스 폴더 모두에 저장하지 못했습니다.")
         QTimer.singleShot(250, go)
 
     def keep_site(self, name):

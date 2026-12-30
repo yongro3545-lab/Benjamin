@@ -34,6 +34,13 @@ for n in ("판매실적.xlsx", "회의록.docx", "위험.exe", "~$임시.docx", 
 class Test(unittest.TestCase):
     def setUp(self):
         core.save_settings = lambda s: None
+        # 시험이 이 PC 의 창을 바꾸거나 글을 입력하거나 화면을 찍지 못하게 한다
+        self.did, real = [], holo.pcdo.run
+        holo.pcdo.run = lambda d: self.did.append(d.label) or "했습니다."
+        self.addCleanup(setattr, holo.pcdo, "run", real)
+        shot = holo.Hologram.shot
+        holo.Hologram.shot = lambda w: self.did.append("화면 캡처")
+        self.addCleanup(setattr, holo.Hologram, "shot", shot)
         holo.agenda.FILE = TMP / "schedule.json"
         holo.agenda.FILE.unlink(missing_ok=True)
         self.w = holo.Hologram({**core.DEFAULTS, "speak": False, "file_folder": str(DESK), "wake": None, "hide_after": 0}, TOOLS)
@@ -327,13 +334,13 @@ class Test(unittest.TestCase):
         self.assertEqual(len(got), 2)
 
     def test_pc_words_reach_the_pc(self):
-        w, did = self.w, []
-        old, holo.pcdo.run = holo.pcdo.run, lambda d: did.append(d.label) or "했습니다."
-        self.addCleanup(setattr, holo.pcdo, "run", old)
+        w, did = self.w, self.did
+        w.core.log_file = TMP / "pc.jsonl"
         for text in ("크롬 앞으로 가져와 줘", "저장해 줘"):
             self.assertTrue(w.command(text), text)
             self.until(lambda: not w.core.busy.locked())
         self.assertEqual(len(did), 2)
+        self.assertNotIn("error", w.core.log_file.read_text(encoding="utf-8"))
         w.command("컴퓨터 꺼 줘")
         self.until(lambda: w.confirm)
         w.answer(False)

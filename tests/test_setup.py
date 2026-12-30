@@ -17,6 +17,14 @@ class Test(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.s = m.Setup(self.dir / "app", lambda t: None)
+        # 시험이 이 PC 에 실제로 설치된 자비스를 찾거나 끄거나 설정을 바꾸지 못하게 한다
+        self.s.powershell = lambda script, **env: ""
+        self.s.desktop = lambda: self.dir
+        for name in ("startfile",):
+            p = unittest.mock.patch.object(m.os, name, lambda *a: None, create=True)
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(lambda: self.assertEqual(self.s.folder, self.dir / "app"))
 
     def pack(self, files):
         p = self.dir / "a.zip"
