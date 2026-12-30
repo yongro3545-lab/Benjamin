@@ -604,13 +604,15 @@ class Panel(QWidget):
         if path:
             self.update_now("zip", path)
 
-    def update_now(self, *how):
+    def update_now(self, *how, fail=None):
         def done(ok, _):
             if ok:
                 self.sync.appendPlainText("자비스를 다시 켭니다.")
-                self.w.restart()
+                self.w.restart("--updated")
             else:
                 self.sync.appendPlainText("업데이트하지 못했습니다. 위 내용을 확인해 주세요.")
+                if fail:
+                    fail()
         self.run(*(how or ("update",)), box=self.sync, done=done)
 
     # ── 7 내 발음 학습 ──

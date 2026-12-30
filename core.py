@@ -106,6 +106,8 @@ def fits(keyword, said):
     """업무의 핵심 말이 들어 있는지. 길게 이야기하는 중간에 우연히 나온 말은 지시로 보지 않는다"""
     k = keyword.replace(" ", "")
     at = said.find(k)
+    if at >= 0 and re.match(r"(을|를)?(하는|해주는|하던|할수있는|용)", said[at + len(k):]):      # '메일 정리하는 매크로 만들어 줘'
+        return False
     return at >= 0 and (len(said) <= 20 or at <= 8 or at + len(k) >= len(said) - 7)
 
 

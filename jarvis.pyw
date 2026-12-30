@@ -33,8 +33,10 @@ import agenda
 import extra
 import core as C
 from gesture import HandCamera
+import doctor
 import guard
 import panel
+import phrases
 import summary
 import voice
 from voice import VOICES, Voice
@@ -778,7 +780,7 @@ class Hotkeys(QAbstractNativeEventFilter):
 
 
 # 말로 닫기, 멈추기 (띄어쓰기를 뺀 말 전체가 맞을 때만)
-OPEN = re.compile(r"(.{1,20}?)(?:을|를|좀)?\s*(?:켜|실행|열어|띄워|틀어)\s*(?:줘|주세요|해줘|해주세요|해|봐)?")
+OPEN = re.compile(r"(.{1,20}?)(?:을|를|좀)?\s*(?:켜|실행|열어|띄워|틀어)\s*(?:해\s*)?(?:줘|주세요|봐|줄래)?")
 HAND = re.compile(r"코파일럿\s*(?:창|앱)?(?:에게|한테|에|으로)?\s*(?:넘겨|전달해|물어\s*봐|물어보고)\s*(?:줘|주세요)?\s*(.+)")
 CLOSE = re.compile(r"(이제|그만)?(숨어|숨겨|숨기기|들어가|닫아|닫기|닫어|사라져|잘가|대기해?|쉬어|됐어|종료해?|꺼져|고마워)(줘|주세요|요|도돼)?")
 STOP = re.compile(r"(이제)?(그만해?|조용히해?|멈춰|중지해?|취소해?|스톱)(줘|주세요|요)?")
@@ -938,6 +940,7 @@ class Hologram(QWidget):
         self.asked, self.found = text, ("", "")
         if self.local(text):
             return True
+        text = phrases.canon(text)
         if self.recorder.active or not self.core.submit(self.core.ask, text):
             self.scene.title = "앞 작업을 먼저 마치거나 중지해 주세요"
             return False
@@ -946,6 +949,7 @@ class Hologram(QWidget):
 
     def local(self, text):
         """화면에 관한 지시는 업무로 넘기지 않고 바로 처리한다"""
+        text = phrases.canon(text)
         t = text.replace(" ", "")
         meeting = any(k in t for k in ("일정", "스케줄", "회의", "미팅", "약속"))
         if any(k in t for k in ("할수있는일", "할수있는거", "할수있는게", "뭐할수있", "도움말", "명령어알려")):
@@ -958,8 +962,9 @@ class Hologram(QWidget):
         elif re.search(r"(AI|에이아이|인공지능|코파일럿)(로|으로).{0,3}(정리|요약)", t, re.I) and self.panel and self.panel.rep.toPlainText():
             self.panel.organize()
         elif re.fullmatch(r"(자비스|프로그램|벤자민)?(를|을)?업데이트(를|좀)?(해|시작해|받아)?(줘|주세요)?", t):
-            self.board(5)
-            self.panel.update_now()
+            self.update_app()
+        elif t == "새버전확인해줘":
+            self.update_app(False)
         elif re.fullmatch(r"(자비스|벤자민|자가|프로그램|기능|마이크)?(를|을)?(자가)?진단(을|를|결과)?(해|시작해|시작|보여|알려)?(줘|주세요|봐)?", t):
             self.core.submit(self.diagnose)
         elif re.fullmatch(r"(방금|이전|아까|마지막)?(답|대답|답변)(을|를)?(다시|한번더)?(보여|띄워|열어)(줘|주세요)?", t):
@@ -973,11 +978,11 @@ class Hologram(QWidget):
             self.dictate(True)
         elif r := next((r for r in self.s["routines"] if re.fullmatch(re.escape(r["name"].replace(" ", "")) + r"(모드|루틴|준비|해줘|해|시작|실행|켜|줘)+", t)), None):
             self.routine(r)
-        elif self.panel and self.panel.rep.toPlainText() and re.fullmatch(r".{0,12}일정(에|으로)(다)?(넣어|추가해?|등록해?|올려)(줘|주세요)?", t):
+        elif self.panel and self.panel.rep.toPlainText() and re.fullmatch(phrases.WHAT + r"(?:내)?일정(에|으로)?(다)?(넣어|추가해?|등록해?|올려)(줘|주세요)?", t):
             self.core.submit(self.plan_report)
-        elif self.panel and self.panel.rep.toPlainText() and re.fullmatch(r".{0,12}할일(에|로)(다)?(넣어|추가해?|등록해?|올려)(줘|주세요)?", t):
+        elif self.panel and self.panel.rep.toPlainText() and re.fullmatch(phrases.WHAT + r"(?:내)?할일(에|로|에다)?(다)?(넣어|추가해?|등록해?|올려)(줘|주세요)?", t):
             self.core.submit(self.todo_report)
-        elif self.panel and self.panel.rep.toPlainText() and re.fullmatch(r".{0,12}(파일|워드|문서)(로|에)(저장|만들어|내보내).{0,4}", t):
+        elif self.panel and self.panel.rep.toPlainText() and re.fullmatch(phrases.WHAT + r"(파일|워드|문서)(로|에)(저장|만들어|내보내).{0,4}", t):
             self.save_report()
         elif (m := re.fullmatch(r"(.+?)(?:을|를)?\s*(?:인터넷에서|구글에서|인터넷|구글)?\s*검색\s*해?\s*(?:줘|주세요|봐)?", text.strip())) and m[1].strip() and not re.search(r"메일|파일|폴더|문서", t):
             if WINDOWS:
@@ -1032,7 +1037,7 @@ class Hologram(QWidget):
             mem, bat = pc_status()
             self.scene.want_status = True
             self.scene.set_state("done", "PC 상태")
-            self.say(f"메모리를 {mem} 퍼센트 쓰고 있습니다." + (f" 배터리는 {bat} 퍼센트입니다." if bat is not None else "") if mem is not None else "이 PC에서는 상태를 읽을 수 없습니다.")
+            self.say(f"메모리를 {mem} 퍼센트 쓰고 있습니다." + (f" 배터리는 {bat} 퍼센트입니다." if bat is not None else "") + (f" 자비스가 쓰는 메모리는 {mb / 1024:.1f}기가바이트입니다." if (mb := doctor.memory()) else "") if mem is not None else "이 PC에서는 상태를 읽을 수 없습니다.")
         elif "목소리" in t and any(k in t for k in ("바꿔", "변경", "남자", "남성", "여자", "여성")):
             names = [n for n in VOICES if ("남자" not in t and "남성" not in t or n[0] == "M") and ("여자" not in t and "여성" not in t or n[0] == "F")]
             now = self.s["voice"]
@@ -1216,8 +1221,39 @@ class Hologram(QWidget):
 
     def restart(self, board=True):
         import subprocess
-        subprocess.Popen([sys.executable, str(BASE / "jarvis.pyw"), "--wait", *(["--board"] if board else [])], cwd=BASE)
+        subprocess.Popen([sys.executable, str(BASE / "jarvis.pyw"), "--wait", *(["--board"] if board is True else [board] if board else [])], cwd=BASE)
         QApplication.instance().quit()
+
+    def update_app(self, install=True):
+        """새 버전이 있는지 보고, 있으면 받아서 다시 켠다. 결과는 말로도 알려 준다"""
+        if self.panel is None:
+            self.panel = panel.Panel(self)
+        if self.panel.proc:
+            self.say("업데이트를 확인하는 중입니다. 잠시만 기다려 주세요.")
+            return
+        zip_way = "GitHub 에 연결하지 못했습니다.\n- 회사 PC 라면 브라우저로 GitHub 저장소를 열어 Code, Download ZIP 으로 받아 주세요.\n- 그다음 대시보드의 '집 · 회사 맞추기'에서 '받아 둔 ZIP 으로 업데이트'를 눌러 주세요."
+        self.scene.set_state("acting", "새 버전을 확인하고 있습니다")
+
+        def fail():
+            self.scene.set_state("error", "업데이트하지 못했습니다")
+            self.say("업데이트하지 못했습니다. 지금 버전은 그대로 쓸 수 있습니다.\n- 까닭은 대시보드의 '집 · 회사 맞추기'에 있습니다.")
+
+        def then():
+            new, now = self.panel.newest, self.panel.version()
+            if not new:
+                self.scene.set_state("error", "확인하지 못했습니다")
+                self.say(zip_way)
+            elif not self.panel.is_old():
+                self.scene.set_state("done", "최신 버전입니다")
+                self.say(f"이미 최신 버전인 {now}입니다.")
+            elif not install:
+                self.scene.set_state("done", "새 버전이 있습니다")
+                self.say(f"지금은 {now}이고, 새 버전 {new}이 있습니다.\n- '업데이트해 줘'라고 하시면 받아서 다시 켭니다.")
+            else:
+                self.say(f"{new} 버전을 받아 다시 켜겠습니다.")
+                self.scene.set_state("acting", "업데이트하고 있습니다")
+                self.panel.update_now(fail=fail)
+        self.panel.look_new(then=then)
 
     def new_version(self):
         """하루 몇 번 새 버전을 확인한다. 허용했으면 쉬고 있을 때 스스로 바꾼다"""
@@ -1300,9 +1336,9 @@ class Hologram(QWidget):
             self.ear = Ear(BASE / "models" / "ear", self.s["wake_words"], lambda *a: self.events.put(("ear", (token, *a))),
                            self.s["mic"], self.s["wake_heard"], not on)
             self.ear.pause = max(.1, self.s["pause"] - .6)      # 말소리 감지기가 이미 0.6초를 기다린다
-            self.ear.is_job = lambda t: max((near(t, p) for p in self.learner.phrases), default=0) >= .88
+            self.ear.is_job = lambda t: phrases.canon(t) != t or self.learner.nearest(t)[1] >= .88
             self.ear.start()
-            self.ear.precise = Precise(BASE / "models" / "precise", self.s["wake_words"])
+            self.ear.precise = Precise(BASE / "models" / "precise", [*self.s["wake_words"], *phrases.WORDS])
             self.ear.precise.on = bool(self.s["precise"])
             if roomy():
                 self.ear.precise.warm()
@@ -1393,11 +1429,11 @@ class Hologram(QWidget):
         say += ["닫아 줘", "멈춰", "대시보드 열어 줘", "파일 보여 줘", "지금 몇 시야", "내일 일정 알려 줘", "오늘 일정 알려 줘", "소리 키워 줘", "음소거 해 줘", "화면 잠가 줘", "마이크 점검해 줘", "AI로 정리해 줘", "업데이트해 줘",
                 "정리한 거 일정에 넣어 줘", "정리한 거 할 일로 넣어 줘", "정리한 거 파일로 저장해 줘", "받아쓰기 끝", "정리 되돌려 줘"]
         say += [f"{r['name']} 루틴 시작" for r in self.s["routines"]]
-        self.learner = Learner(say, os.environ.get("JARVIS_OUTPUT") or BASE)
+        self.learner = Learner(say + [x for x in phrases.ALSO if x != "EP 열어 줘"], os.environ.get("JARVIS_OUTPUT") or BASE, phrases.ALSO)
 
     def known(self, text):
         """정해진 말인지 (글자 그대로)"""
-        t = text.replace(" ", "")
+        t = phrases.canon(text).replace(" ", "")
         return any(C.fits(k, t) for x in self.core.tools.values() for k in x.get("keywords", []))
 
     def split(self, text):
@@ -1410,7 +1446,7 @@ class Hologram(QWidget):
         out = []
         for p in parts:
             whole = p if re.search(r"(줘|주세요|요|라|봐)$", p) else p + " 해 줘"
-            say, score = max(((x, near(whole, x)) for x in self.learner.phrases), key=lambda x: x[1])
+            say, score = self.learner.nearest(whole)
             if not self.known(whole) and score < .8:
                 return [text]
             out.append(whole if self.known(whole) else say)
@@ -1426,7 +1462,7 @@ class Hologram(QWidget):
             if not self.known(text):
                 return False
             self.command(text)
-        say, score = max(((x, near(text, x)) for x in self.learner.phrases), key=lambda x: x[1])
+        say, score = self.learner.nearest(phrases.canon(text))
         self.learned(say if score >= .9 and len(parts) == 1 else "", heard, sound, True)
         return True
 
@@ -1504,12 +1540,15 @@ class Hologram(QWidget):
                 self.command(fixed)
                 self.learned("", texts, sound)
                 return
-        say, score = self.learner.guess(texts, sound)
-        careful = say in ("업데이트해 줘", "화면 잠가 줘", "받아쓰기 시작", "다운로드 폴더 정리해 줘", "AI로 정리해 줘")      # 짐작으로는 바로 하지 않는 일
+        say, score = self.learner.guess([*texts, *map(phrases.repair, texts)], sound)
+        careful = phrases.canon(say) in ("업데이트해 줘", "화면 잠가 줘", "받아쓰기 시작", "다운로드 폴더 정리해 줘", "AI로 정리해 줘")      # 짐작으로는 바로 하지 않는 일
+        if careful and score >= SURE:                      # 말 전체가 거의 같으면 되묻지 않는다. '엑셀 업데이트해 줘'는 되묻는다
+            careful = self.learner.whole(texts, say) < .88
+        far = bool(texts) and self.learner.whole([*texts, *map(phrases.repair, texts)], say) < .6      # 끝만 같고 다른 뜻인 말
         if say and score >= SURE and not careful:
             self.command(say)
             self.learned(say, texts, sound)
-        elif say and score >= MAYBE and not strict:
+        elif say and score >= MAYBE and not strict and not (far and self.s["agent"]):      # 연결된 AI 가 있으면 그쪽에 맡긴다
             self.asking = (say, texts, sound)
             self.scene.set_state("listening", "맞으면 '응', 아니면 '아니'")
             self.say(f"'{say}' 말씀이세요?")
@@ -2081,9 +2120,17 @@ def autostart(on=None):
             return False
 
 
-def only_one(show):
-    """이미 실행 중이면 그 자비스를 부르고 끝낸다"""
+def only_one(show, wait=0):
+    """이미 실행 중이면 그 자비스를 부르고 끝낸다. wait: 업데이트 뒤 다시 켤 때, 앞의 자비스가 닫히기를 기다리는 초"""
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        old = QLocalSocket()
+        old.connectToServer("jarvis-holo")
+        if not old.waitForConnected(400):
+            break
+        old.abort()
+        time.sleep(.5)
     s = QLocalSocket()
     s.connectToServer("jarvis-holo")
     if s.waitForConnected(400):
@@ -2173,13 +2220,11 @@ def tray(app, w):
 
 
 def main():
-    if "--wait" in sys.argv:                               # 업데이트 뒤 다시 켤 때: 앞의 자비스가 닫히기를 기다린다
-        time.sleep(3)
     guard.listen()
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     box = []
-    server = only_one(lambda: box and box[0].appear())      # 다시 실행하면 이미 떠 있는 자비스를 보여 준다
+    server = only_one(lambda: box and box[0].appear(), 40 if "--wait" in sys.argv else 0)      # 다시 실행하면 이미 떠 있는 자비스를 보여 준다
     if server is None:
         return 0
     sys.addaudithook(C.only_local)
@@ -2195,7 +2240,11 @@ def main():
     box.append(w)
     if "--board" in sys.argv or "--mic" in sys.argv or "--learn" in sys.argv:
         QTimer.singleShot(800, lambda: w.board(2 if "--mic" in sys.argv else 6 if "--learn" in sys.argv else 0))
-    if "--show" in sys.argv and not guard.revived():
+    if "--updated" in sys.argv and not guard.revived():
+        w.appear()
+        w.scene.set_state("done", "업데이트했습니다")
+        QTimer.singleShot(1500, lambda: w.say(f"업데이트를 마쳤습니다. 지금 버전은 {(BASE / 'VERSION').read_text().strip()}입니다."))
+    elif "--show" in sys.argv and not guard.revived():
         w.appear()
     else:
         w.timer.setInterval(120)

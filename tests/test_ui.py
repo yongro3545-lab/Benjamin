@@ -452,5 +452,40 @@ class Test(unittest.TestCase):
         self.assertGreater(self.w.fade, .9)
 
 
+    def test_update_by_voice(self):
+        w, said, done = self.w, [], []
+        w.say = lambda t, full=False: said.append(t)
+        w.board(0)
+        p = w.panel
+        p.version = lambda: "1.5.0"
+        p.update_now = lambda *how, fail=None: done.append(fail)
+
+        def newest(v):
+            p.look_new = lambda show=False, then=None: (setattr(p, "newest", v), then())
+        newest("1.6.0")
+        w.command("프로그램 업데이트해 줘")
+        self.assertEqual(len(done), 1)
+        self.assertIn("1.6.0", said[-1])
+        done[0]()
+        self.assertIn("업데이트하지 못했습니다", said[-1])
+        w.command("새 버전 있어")
+        self.assertEqual(len(done), 1)
+        newest("1.5.0")
+        w.command("최신 버전으로 업데이트해 줘")
+        self.assertEqual(said[-1], "이미 최신 버전인 1.5.0입니다.")
+        newest("")
+        w.command("업데이트 좀 해 줘")
+        self.assertIn("ZIP", said[-1])
+        self.assertEqual(len(done), 1)
+
+    def test_near_sure_update_runs_without_asking(self):
+        w, ran = self.w, []
+        w.update_app = lambda install=True: ran.append(install)
+        w.decide(["프로그램 없데이트 해저"], None)
+        self.assertEqual(ran, [True])
+        w.decide(["엑셀 업데이트해 줘"], None)
+        self.assertEqual(ran, [True])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

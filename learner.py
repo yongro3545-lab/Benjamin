@@ -66,8 +66,8 @@ def gap(a, b):
 
 
 class Learner:
-    def __init__(self, phrases, folder=BASE):
-        self.phrases = list(dict.fromkeys(phrases))
+    def __init__(self, phrases, folder=BASE, also=None):
+        self.phrases, self.also = list(dict.fromkeys(phrases)), also or {}      # also: 말 → 같은 뜻의 다른 말투
         self.text_file, self.sound_file = Path(folder) / "my_speech.json", Path(folder) / "my_sounds.npz"
         self.lock = threading.RLock()
         try:
@@ -96,6 +96,17 @@ class Learner:
             tmp.replace(self.text_file)
 
     # ── 고르기 ──
+    def close(self, text, p):
+        """들은 글자가 p 나 같은 뜻의 다른 말투와 비슷한 정도"""
+        return max(near(text, p), *(near(text, x) - .01 for x in self.also.get(p, ())), 0)
+
+    def nearest(self, text):
+        return max(((p, self.close(text, p)) for p in self.phrases), key=lambda x: x[1], default=("", 0.0))
+
+    def whole(self, texts, p):
+        """앞뒤에 다른 말이 붙지 않은, 말 전체가 비슷한 정도"""
+        return max((similar(plain(t), plain(x)) for t in texts for x in (p, *self.also.get(p, ()))), default=0.0)
+
     def guess(self, texts, sound=None):
         """(가장 가까운 말, 확신 0~1). texts: 여러 귀가 들은 글자"""
         with self.lock:
@@ -107,7 +118,7 @@ class Learner:
                 for p, n in self.said.get(key, {}).items():
                     score[p] = max(score.get(p, 0), .9 if n >= 2 else .86)
                 for p in self.phrases:
-                    score[p] = max(score.get(p, 0), near(t, p))
+                    score[p] = max(score.get(p, 0), self.close(t, p))
                 for heard, target in self.said.items():       # 예전에 이렇게 들렸던 말과도 비교한다
                     s = near(t, heard) * .97
                     if s > .75:

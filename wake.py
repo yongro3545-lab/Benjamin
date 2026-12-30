@@ -197,7 +197,7 @@ class Precise:
             s = self.engine.create_stream()
             s.accept_waveform(RATE, np.concatenate([np.zeros(3200, np.float32), samples * (.3 / peak), np.zeros(4800, np.float32)]).astype(np.float32))
             self.engine.decode_stream(s)
-            t = s.result.text.strip()
+            t = s.result.text.rpartition("<asr_text>")[2].strip()      # 가끔 앞에 붙는 모델의 표시를 뺀다
         return t if re.search("[가-힣0-9]", t) else ""
 
 
