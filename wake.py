@@ -156,7 +156,7 @@ class Precise:
         self.on, self.used = True, 0.0
 
     def rest(self, after=300):
-        """메모리를 1.4GB 넘게 쓰므로, 여유가 없는 PC 에서는 한동안 말이 없으면 내려놓는다. 부르면 다시 올린다"""
+        """메모리를 1.6GB쯤 더 쓰므로, 여유가 없는 PC 에서는 한동안 말이 없으면 내려놓는다. 부르면 다시 올린다"""
         if self.engine is not None and time.monotonic() - self.used > after and not roomy() and self.lock.acquire(blocking=False):
             try:
                 self.engine = None

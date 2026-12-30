@@ -629,7 +629,7 @@ class Panel(QWidget):
         self.l_missed = QVBoxLayout()
         self.l_missed.setSpacing(6)
         c.addLayout(self.l_missed)
-        c = self.card(box, "3. 정밀 귀", "뭉개진 발음도 더 잘 듣는 모델(약 940MB)을 받습니다. 모두 이 PC 안에서만 돌아가고, 메모리를 1.4GB 넘게 씁니다. 메모리가 넉넉하지 않은 PC에서는 부를 때만 올리고 5분 동안 말이 없으면 내려놓습니다.")
+        c = self.card(box, "3. 정밀 귀", "뭉개진 발음도 더 잘 듣는 모델(약 940MB)을 받습니다. 모두 이 PC 안에서만 돌아가고, 쓰는 동안 메모리를 1.6GB쯤 더 씁니다. 메모리가 넉넉하지 않은 PC에서는 부를 때만 올리고 5분 동안 말이 없으면 내려놓습니다.")
         self.l_precise = label("", 13, wrap=False)
         self.l_log = QPlainTextEdit(readOnly=True)
         self.l_log.setFixedHeight(84)
