@@ -310,9 +310,24 @@ def mail(text=""):
 def mail_screen(digest):
     """클래식 아웃룩이 없을 때: 화면에 열어 둔 새 아웃룩이나 웹메일을 읽는다"""
     import screen
-    title, text = screen.read(["olk"] + [k for k in (settings().get("sites") or {}) if "메일" in k] + ["받은 편지함", "받은편지함", "메일함", "메일", "mail", "outlook"])
+    s = settings()
+    known = [t for t in ((s.get("site_titles") or {}).get("메일함"),) if t]
+    title, text = screen.read(["olk"] + known + ["받은 편지함", "받은편지함", "메일함", "메일", "mail", "outlook"])
+    url = (s.get("sites") or {}).get("메일함", "")
+    if len(text) < 40 and url:                         # 등록한 EP 메일함을 열고, 글이 나타나기를 기다린다
+        before = {x[0] for x in handles()}, handles()[:1]
+        os.startfile(url)
+        end = time.monotonic() + 25
+        while time.monotonic() < end and len(text) < 120:
+            time.sleep(2)
+            r = next((x for x in handles() if x[1].lower() in screen.BROWSERS), None)
+            if r and (r[0] not in before[0] or r != (before[1] or [None])[0]):
+                title, text = r[2], screen.text_of(r[0], 2.0)
+    if re.search(r"비밀번호|password|로그인|log ?in|sign ?in", text, re.I) and len(text) < 1500:
+        return "메일함을 열었는데 로그인 화면이 나왔습니다. 직접 로그인한 뒤 '메일 정리해 줘'라고 다시 말씀해 주세요."
     if len(text) < 40:
-        return "열려 있는 메일함을 찾지 못했습니다. 클래식 아웃룩을 켜거나, EP 메일함을 화면에 띄운 뒤 다시 말씀해 주세요."
+        return ("메일함은 열었지만 글을 읽지 못했습니다. 보안 프로그램이나 그림으로 된 화면은 읽을 수 없습니다." if url else
+                "열려 있는 메일함을 찾지 못했습니다.\n- EP 메일함을 브라우저 맨 앞에 띄우고 '이 화면 메일함으로 등록해 줘'라고 한 번만 말씀해 주세요. 다음부터는 '메일 정리해 줘'라고 하시면 열어서 읽습니다.\n- 클래식 아웃룩을 쓰시면 켜 두기만 하면 됩니다.")
     return page(title, text)
 
 

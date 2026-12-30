@@ -225,7 +225,8 @@ class Setup:
     def agent_path(self, kind):
         if p := shutil.which(kind):
             return p[:-4] + ".cmd" if p.lower().endswith(".ps1") else p
-        for p in (Path(os.environ.get("APPDATA", "")) / "npm" / f"{kind}.cmd", Path.home() / ".local" / "bin" / f"{kind}.exe"):
+        for p in (Path(os.environ.get("APPDATA", "")) / "npm" / f"{kind}.cmd", Path.home() / ".local" / "bin" / f"{kind}.exe",
+                  Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / f"{kind}.exe"):
             if WINDOWS and p.exists():
                 return str(p)
 
@@ -249,7 +250,15 @@ class Setup:
         except (OSError, TypeError):
             return 0
 
-    def connect(self, kind):
+    def login(self, kind, wait):
+        """로그인은 사용자가 직접 한다. wait: 이 창에서 끝날 때까지 기다린다 (한 번에 하는 파일)"""
+        command = [self.agent_path(kind), *(["auth", "login"] if kind == "claude" else ["login"])]
+        if wait:
+            subprocess.run(command)
+        else:
+            subprocess.Popen(command, creationflags=0x10 if WINDOWS else 0)
+
+    def connect(self, kind, wait=False):
         self.need("program")
         title = AGENTS[kind][0]
         if not self.agent_path(kind):
@@ -259,7 +268,7 @@ class Setup:
                 self.run(["winget", "install", "-e", "--id", "GitHub.Copilot", "--accept-source-agreements", "--accept-package-agreements"])
                 if not self.agent_path(kind):
                     raise RuntimeError("설치했습니다. 이 창을 닫았다가 다시 연 뒤 Copilot 을 한 번 더 눌러 주세요.")
-                return self.connect(kind)
+                return self.connect(kind, wait)
             if not npm:
                 webbrowser.open("https://nodejs.org/")
                 raise RuntimeError(f"{title} 설치에는 Node.js 가 필요합니다. 열린 페이지에서 설치한 뒤 다시 눌러 주세요.")
@@ -272,16 +281,20 @@ class Setup:
             said = r.stdout.decode("utf-8", "replace").strip()
             self.log(said)
             if r.returncode and "로그인이 필요" in said:
-                self.log("로그인 창을 엽니다. 회사에서 Copilot 을 쓰는 계정으로 로그인한 뒤, 이 단추를 다시 눌러 주세요.")
-                subprocess.Popen([self.agent_path(kind), "login"], creationflags=0x10 if WINDOWS else 0)
-                return
+                if wait == "again":
+                    raise RuntimeError("로그인이 끝나지 않았습니다. 이 파일을 다시 눌러 로그인해 주세요.")
+                self.log("회사에서 Copilot 을 쓰는 계정으로 로그인해 주세요. 끝나면 저절로 이어집니다." if wait else "로그인 창을 엽니다. 회사에서 Copilot 을 쓰는 계정으로 로그인한 뒤, 이 단추를 다시 눌러 주세요.")
+                self.login(kind, wait)
+                return self.connect(kind, "again") if wait else None
             if r.returncode:
                 self.settings(agent="handoff")
                 raise RuntimeError(said.splitlines()[0] + " 우선 말씀하신 내용을 Copilot 창으로 넘기는 방식으로 설정했습니다.")
         elif not self.agent_ready(kind):
-            self.log(f"{title} 로그인 창을 엽니다. 로그인은 직접 해 주세요. 끝나면 이 단추를 다시 누르면 연결됩니다.")
-            subprocess.Popen([self.agent_path(kind), *(["login"] if kind == "codex" else ["auth", "login"])], creationflags=0x10 if WINDOWS else 0)
-            return
+            if wait == "again":
+                raise RuntimeError("로그인이 끝나지 않았습니다. 이 파일을 다시 눌러 로그인해 주세요.")
+            self.log(f"{title} 로그인 창을 엽니다. 로그인은 직접 해 주세요. " + ("끝나면 저절로 이어집니다." if wait else "끝나면 이 단추를 다시 누르면 연결됩니다."))
+            self.login(kind, wait)
+            return self.connect(kind, "again") if wait else None
         others = [k for k in ("claude", "codex") if k != kind and self.agent_ready(k)]
         change = {"agent": "auto" if others and kind != "copilot" else kind}
         if self.folder.parent.name == "AI_프로그램" and not self.settings().get("projects_root"):
@@ -311,6 +324,98 @@ class Setup:
         self.need("program")
         self.settings(agent="copilot", camera_allowed=False, projects_root="")
         self.log("외부 AI(Claude, Codex)와 카메라를 껐습니다. 일정, 메일, 프로그램 상태 같은 기본 기능은 바로 쓸 수 있고, 8단계에서 Copilot 을 연결하면 자유로운 지시도 됩니다.")
+
+    # ── 한 번에 하기 (company.bat, home.bat) ──
+    def powershell(self, script, **env):
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + script], capture_output=True, stdin=subprocess.DEVNULL,
+                           env={**os.environ, **env}, creationflags=HIDE, timeout=60)
+        return r.stdout.decode("utf-8", "replace").strip()
+
+    def find_install(self):
+        """이미 설치한 자비스가 있으면 그 폴더. 켜져 있는 것, 바탕화면 바로가기 순서로 찾는다"""
+        here = Path(os.environ.get("J_HERE") or self.folder)      # 배트 파일이 들어 있는 폴더
+        if (here / "jarvis.pyw").exists() and (here / ".venv").exists():
+            return here
+        if self.python().exists() or not WINDOWS:
+            return self.folder
+        found = self.powershell("Get-CimInstance Win32_Process -Filter \"Name like 'python%'\"|%{if($_.CommandLine -match '([A-Za-z]:[^\"]*?)[\\\\/]jarvis\\.pyw'){$Matches[1]}};"
+                                "if(Test-Path $env:J_LINK){(New-Object -ComObject WScript.Shell).CreateShortcut($env:J_LINK).WorkingDirectory}", J_LINK=str(self.desktop() / "자비스.lnk"))
+        for line in found.splitlines():
+            if line.strip() and (Path(line.strip()) / "jarvis.pyw").exists():
+                return Path(line.strip())
+        return self.folder
+
+    def stop_jarvis(self):
+        """켜져 있는 자비스를 끈다. 자비스는 한 번에 하나만 켜진다. 다른 파이썬 프로그램은 건드리지 않는다"""
+        if WINDOWS:
+            self.powershell("Get-CimInstance Win32_Process -Filter \"Name like 'python%'\"|?{$_.CommandLine -match '(^|[\\s\"\\\\/])jarvis\\.pyw'}|%{Stop-Process -Id $_.ProcessId -Force}")
+
+    def spare(self, temp):
+        """GitHub 가 막혔을 때 쓸 ZIP: 브라우저로 받아 둔 것이나, 이 파일이 들어 있던 압축 푼 폴더"""
+        here = Path(os.environ.get("J_HERE") or Path(__file__).parent).resolve()
+        if (here / "jarvis.pyw").exists() and here != self.folder.resolve():
+            out = Path(temp) / "here.zip"
+            with zipfile.ZipFile(out, "w") as z:
+                for p in here.rglob("*"):
+                    rel = p.relative_to(here)
+                    if p.is_file() and rel.parts[0] not in (".git", ".venv", "models", "output", "backups", "__pycache__", "settings.json"):
+                        z.write(p, Path("x") / rel)
+            return out
+        zips = sorted((Path.home() / "Downloads").glob("Benjamin-main*.zip"), key=lambda p: p.stat().st_mtime)
+        return zips[-1] if zips else None
+
+    def refresh(self):
+        try:
+            self.update()
+        except RuntimeError as e:
+            if self.has_program() and "명령이 실패" in str(e):      # 프로그램은 받았고 부품 설치에서 막혔다
+                raise
+            with tempfile.TemporaryDirectory() as t:
+                pack = self.spare(t)
+                if not pack:
+                    raise
+                self.log("GitHub 에서 바로 받지 못해, 받아 둔 파일로 업데이트합니다.")
+                self.update(pack)
+
+    def one_click(self, place):
+        """업데이트부터 AI 연결, 실행, 진단까지. 한 가지가 막혀도 나머지는 계속하고, 막힌 것을 알려 준다"""
+        self.folder = self.find_install()
+        self.log(f"설치 폴더: {self.folder}")
+        kind = "copilot" if place == "company" else "claude"
+        parts = [("실행 환경", self.make_venv, lambda: self.python().exists()), ("필요한 부품", self.get_packages, self.has_packages), ("귀 모델", lambda: self.models("ear"), lambda: self.has("ear", EAR)),
+                 ("목소리 모델", lambda: self.models("voice"), lambda: self.has("voice", VOICE)), ("바탕화면 바로가기", self.make_shortcut, self.has_shortcut)]
+        jobs = [("켜져 있던 자비스 끄기", self.stop_jarvis), ("최신 버전 받기", self.refresh)] + [(n, lambda f=f, ok=ok: ok() or f()) for n, f, ok in parts]
+        jobs += [("회사 PC 설정", self.company_mode)] if place == "company" else []
+        jobs += [(f"{AGENTS[kind][0]} 연결", lambda: self.connect(kind, True)), ("자비스 켜기", self.launch)]
+        result = []
+        for n, (name, job) in enumerate(jobs, 1):
+            self.log(f"\n[{n}/{len(jobs)}] {name}")
+            try:
+                job()
+                result.append((True, name, f"버전 {self.version()}" if name == "최신 버전 받기" else ""))
+            except Exception as e:                       # 하나가 막혀도 할 수 있는 데까지 한다
+                self.log(f"막힘: {e}")
+                result.append((False, name, str(e)))
+        bad = [r for r in result if not r[0]]
+        text = "모두 끝났습니다. '벤자민'이라고 부르거나 Ctrl + Alt 를 누른 채 말씀해 주세요." if not bad else f"{len(result)}가지 중 {len(bad)}가지가 막혔습니다. 나머지는 됐습니다."
+        text += "\n\n" + "\n".join(f"{'○' if ok else '✕'} {name}" + (f": {why}" if why else "") for ok, name, why in result)
+        if self.python().exists() and (self.folder / "doctor.py").exists():
+            self.log("\n마지막으로 자가 진단을 합니다. 1분쯤 걸립니다.")
+            try:
+                r = subprocess.run([str(self.python()), "-X", "utf8", str(self.folder / "doctor.py"), "--print"], capture_output=True, stdin=subprocess.DEVNULL, cwd=self.folder, timeout=300, creationflags=HIDE)
+                text += "\n\n[자가 진단]\n" + r.stdout.decode("utf-8", "replace").strip()
+            except (OSError, subprocess.TimeoutExpired) as e:
+                text += f"\n\n[자가 진단] 하지 못했습니다: {e}"
+        try:
+            out = self.folder / "output" / "설치결과.txt"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, encoding="utf-8-sig")
+            if WINDOWS:
+                os.startfile(out)
+        except OSError:
+            pass
+        self.log("\n" + text)
+        return not bad
 
     # ── 9 바로가기, 10 자동 시작 ──
     def desktop(self):
@@ -570,6 +675,8 @@ def do(name):
             s.update(sys.argv[sys.argv.index("--do") + 2])
         elif name in AGENTS:
             s.connect(name)
+        elif name in ("company-all", "home-all"):
+            return 0 if s.one_click(name[:-4]) else 1
         elif name == "company":
             s.company_mode()
         elif name == "precise":

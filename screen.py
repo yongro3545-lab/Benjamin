@@ -26,6 +26,7 @@ def choose(rows, words=()):
 def text_of(handle, wait=4.0):
     import comtypes
     import comtypes.client
+    comtypes.CoInitialize()                            # 화면 쪽이 아닌 다른 흐름에서 불러도 되게 한다
     comtypes.client.GetModule("UIAutomationCore.dll")
     from comtypes.gen import UIAutomationClient as U
     uia = comtypes.client.CreateObject(U.CUIAutomation, interface=U.IUIAutomation)
@@ -61,6 +62,44 @@ def text_of(handle, wait=4.0):
                 out.append(t)
         best = max(best, "\n".join(out), key=len)
     return re.sub(r"\n{3,}", "\n\n", best.replace("\r\n", "\n").replace("\r", "\n").replace("\ufffc", ""))[:MAX]
+
+
+BROWSERS = ("chrome", "msedge", "whale", "brave", "firefox")
+
+
+def core_title(title):
+    """바뀌는 숫자와 브라우저 이름을 뺀 제목의 중심말"""
+    parts = [p.strip() for p in re.split(r"[\d()\[\]|·:]+|\s[-–—]\s", title)]
+    parts = [p for p in parts if len(p) >= 2 and not re.search(r"chrome|edge|whale|웨일|firefox|개인|프로필|페이지", p, re.I)]
+    return max(parts, key=len, default="")
+
+
+def address():
+    """맨 앞 브라우저의 (제목, 주소). 주소창의 글만 읽는다"""
+    r = next((x for x in targets() if x[1].lower() in BROWSERS), None)
+    if not r:
+        return "", ""
+    import comtypes
+    import comtypes.client
+    comtypes.CoInitialize()                            # 화면 쪽이 아닌 다른 흐름에서 불러도 되게 한다
+    comtypes.client.GetModule("UIAutomationCore.dll")
+    from comtypes.gen import UIAutomationClient as U
+    uia = comtypes.client.CreateObject(U.CUIAutomation, interface=U.IUIAutomation)
+    found = uia.ElementFromHandle(r[0]).FindAll(U.TreeScope_Descendants, uia.CreatePropertyCondition(U.UIA_ControlTypePropertyId, U.UIA_EditControlTypeId))
+    for i in range(min(found.Length, 20)):
+        e = found.GetElement(i)
+        if not re.search(r"주소|address|url", e.CurrentName or "", re.I):
+            continue
+        try:
+            p = e.GetCurrentPattern(U.UIA_ValuePatternId)
+            v = p.QueryInterface(U.IUIAutomationValuePattern).CurrentValue.strip() if p else ""
+        except (comtypes.COMError, ValueError):
+            continue
+        if re.match(r"https?://\S+$", v):
+            return r[2], v
+        if re.match(r"[\w\-]+(\.[\w\-]+)+(:\d+)?(/\S*)?$", v):      # 주소창은 https:// 를 숨긴다
+            return r[2], "https://" + v
+    return r[2], ""
 
 
 def read(words=()):

@@ -130,9 +130,14 @@ def roomy(need=5):
     return m.v1 > need * 2**30
 
 
+DONE = re.compile(r"(줘|주세요|주십시오|요|죠|지|까|니|냐|나|다|라|자|어|아|해|야|봐|래|네|군|돼|함|됨|임|음|할게|볼게|줄게|끝|이상)$")
+MORE = re.compile(r"(는데|은데|인데|한데|던데|니까|해서|어서|아서|돼서|라서|그리고|그런데|그래서|하나|있는지|하는지|인지|되는지|이나|거나|라고해|아니라|보다)$")
+
+
 def unfinished(text):
-    """이어질 말이 남은 것처럼 끝났는지: "…하는데", "…하고", "…보고서를" """
-    return bool(re.search(r"(는데|은데|인데|한데|던데|하고|되고|많고|있고|없고|해서|돼서|어서|아서|라서|니까|하면|되면|으면|지만|거나|려고|면서|에서|으로|에게|까지|부터|이랑|을|를|그리고|그런데|그래서)$", plain_text(text)))
+    """문장이 맺어지지 않았는지: "…하는데", "…보고서를", "그리고", "…하는 과정에서 나의" """
+    t = plain_text(text)
+    return bool(t) and (bool(MORE.search(t)) or not DONE.search(t))
 
 
 def pieces(x, most=12, least=6):
@@ -219,6 +224,8 @@ class Ear(threading.Thread):
         self.near = -99.0                              # 비슷한 말을 마지막으로 들은 때
         self.hold, self.pause = False, .9              # hold: 지시를 기다리는 중. 잠깐 쉬어도 말이 끝날 때까지 이어 붙인다 (말끝 0.6초 + pause)
         self.parts, self.words, self.kind, self.quiet, self.hearing = [], [], "", 0.0, False
+        self.pressed = None                            # 키를 누르고 있는 동안의 소리. 누르지 않으면 None
+        self.release_at = 0.0
         self.level, self.loudest, self.blocks, self.testing, self.test_heard = 0.0, 0.0, 0, False, []
         self.recent = collections.deque(maxlen=8)      # 최근에 들은 말 (저장하지 않고 끄면 사라진다)
         self.past, self.first = np.zeros(0, np.float32), 0      # 말의 첫소리를 되찾기 위한 직전 소리
@@ -257,6 +264,11 @@ class Ear(threading.Thread):
         if self.tape is not None:
             self.tape.append(block)
         self.level, self.loudest, self.blocks = max(peak, self.level * .85), max(self.loudest, peak), self.blocks + 1
+        if self.pressed is not None:                   # 키를 누르고 있는 동안: 쉬어도 끊지 않고 모두 담는다
+            self.pressed.append(block)
+            if self.release_at and now >= self.release_at or len(self.pressed) * 512 > RATE * 180:
+                self.let_go()
+            return
         if now < self.mute_until:                      # 자비스가 말하는 동안에는 자기 목소리를 듣지 않는다
             self.finish()
             self.vad.reset()
@@ -336,6 +348,33 @@ class Ear(threading.Thread):
                 self.emit("command", text, self.save(seg))
         self.wait_end(now)
 
+    def hold_down(self):
+        """키를 눌렀다. 누르기 직전 0.4초부터 담아 첫소리가 잘리지 않게 한다"""
+        before = self.past[-int(RATE * .4):] if time.monotonic() >= self.mute_until else np.zeros(0, np.float32)
+        self.parts, self.words, self.kind, self.release_at = [], [], "", 0.0
+        self.pressed = [before]
+
+    def hold_up(self, keep=True):
+        """키를 뗐다. 말끝이 잘리지 않게 0.3초 더 듣는다"""
+        if self.pressed is None:
+            return
+        if keep:
+            self.release_at = time.monotonic() + .3
+        else:
+            self.pressed, self.release_at = None, 0.0
+
+    def let_go(self):
+        x, self.pressed, self.release_at = np.concatenate(self.pressed), None, 0.0
+        self.vad.reset()
+        self.past, self.first, self.hearing, self.hold, self.listen_until = np.zeros(0, np.float32), 0, False, False, 0.0
+        peak = float(np.abs(x).max()) if len(x) else 0
+        if len(x) < RATE * .5 or peak < .004:
+            self.emit("held", "", None)
+            return
+        x = x * min(20.0, .3 / peak)
+        text = " ".join(t for t in (self.text(p) for p in pieces(x)) if t)
+        self.emit("held", text, self.save(x) if text else None)
+
     def gather(self, kind, text, seg, now):
         """말이 끝날 때까지 모은다"""
         self.kind = self.kind or kind
@@ -350,8 +389,8 @@ class Ear(threading.Thread):
             self.listen_until = max(self.listen_until, now + 1)
             if talking:
                 self.quiet = now
-            text = " ".join(self.words)                # 아는 지시면 오래 기다리지 않고, "…하는데"처럼 덜 끝난 말이면 더 기다린다
-            wait = self.pause + 1.2 if unfinished(text) else min(.25, self.pause) if self.is_job(text) else self.pause
+            text = " ".join(self.words)                # 아는 지시면 오래 기다리지 않고, "…하는데"처럼 문장이 맺어지지 않았으면 4초까지 기다린다
+            wait = min(.25, self.pause) if self.is_job(text) else self.pause + 2.5 if unfinished(text) else self.pause
             if now - self.quiet >= wait or sum(map(len, self.parts)) > RATE * 60:
                 self.finish()
         elif talking and self.hold and now < self.listen_until:
@@ -437,7 +476,7 @@ class Ear(threading.Thread):
             self.past, self.first, self.hearing = np.zeros(0, np.float32), 0, False
 
     def wanted(self):
-        return not self.on_demand or self.testing or time.monotonic() < self.listen_until
+        return not self.on_demand or self.testing or self.pressed is not None or time.monotonic() < self.listen_until
 
     def stream(self, sd, q):
         """고른 마이크를 연다. 16kHz 를 못 여는 장치는 원래 속도로 열어 바꿔 듣는다"""

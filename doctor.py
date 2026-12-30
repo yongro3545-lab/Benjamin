@@ -153,6 +153,9 @@ def examine(w=None):
 
 
 if __name__ == "__main__":
+    if "--print" in sys.argv:                              # company.bat, home.bat 이 결과를 한 파일에 모을 때
+        print("\n\n".join(examine()))
+        sys.exit()
     print("자비스를 확인하고 있습니다. 1분쯤 걸립니다.", flush=True)
     said, detail = examine()
     folder = BASE / "output"

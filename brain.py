@@ -22,6 +22,8 @@ SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", "models", "backu
 PRIVATE = re.compile(r"key|secret|password|token|비밀|인증", re.I)      # 이런 이름의 폴더는 AI 에게 맡기지 않는다
 BACKUP_LIMIT = 100_000_000
 PLAN = "작업요청:"
+STEPS = "PC조작:"
+MORE = "이어듣기:"
 
 COMMON = """너는 사용자의 PC 비서 '자비스'다. 지금 폴더는 '{folder}' 이다.
 - 답은 작은 팝업에 요점으로 보이고 앞부분만 소리로 읽힌다. 한국어 존댓말로 첫 줄에 결론 한 문장을 쓰고,
@@ -31,6 +33,10 @@ COMMON = """너는 사용자의 PC 비서 '자비스'다. 지금 폴더는 '{fol
 """
 READ = COMMON + """- 지금은 읽기만 할 수 있다. 파일을 만들거나 고쳐야 하는 일이면 직접 하지 말고, 첫 줄에 '{plan} 한 줄 요약'을 쓰고
   둘째 줄부터 무엇을 어느 파일에 할지 세 줄 이내로 쓴다. 메일 발송, 결제, 삭제, 이 폴더 밖의 변경은 할 수 없다고 답한다.
+- 사용자가 PC 에서 프로그램이나 창, 소리, 글 입력, 일정 같은 것을 다뤄 달라고 하면 직접 하지 말고, 첫 줄에 '{steps}'만 쓰고 둘째 줄부터 할 일을 순서대로 한 줄에 하나씩,
+  아래 말의 형식 그대로만 쓴다(최대 여덟 줄, 설명은 쓰지 않는다). 이름과 글만 바꿔 쓴다. 이 말로 할 수 없는 일이면 못 한다고 답한다.
+{menu}
+- 사용자의 말이 문장 중간에서 끊겨 무엇을 원하는지 알 수 없으면 짐작해서 답하지 말고 첫 줄에 '{more}'만 쓴다.
 """
 WRITE = COMMON + """- 사용자가 화면에서 아래 계획을 승인했다. 이 폴더 안에서만 계획한 만큼 작업하고, 기존 파일을 지우지 않는다.
 - 끝나면 만든 파일이나 바꾼 파일 이름과 확인한 결과를 말한다. 못 한 것이 있으면 분명히 말한다.
@@ -133,8 +139,9 @@ def command(kind, write, reads_pc=False):
         return [exe, "-s", "--no-ask-user", "--no-auto-update", "--disable-builtin-mcps", "--deny-tool=shell",
                 "--allow-tool=write" if write else "--deny-tool=write",
                 *(["--additional-mcp-config", "@" + mcp_config(), "--allow-tool=jarvis"] if reads_pc else [])]
+    # 묻고 답하는 일은 빠른 모델로, 파일을 만드는 일은 사용자가 정한 모델로 한다
     tools = "Read,Grep,Glob,Edit,Write" if write else "Read,Grep,Glob,WebSearch"
-    return [exe, "-p", "--output-format", "text", "--strict-mcp-config", "--tools", tools, "--allowedTools", tools,
+    return [exe, "-p", "--output-format", "text", "--no-session-persistence", *([] if write else ["--model", "sonnet"]), "--strict-mcp-config", "--tools", tools, "--allowedTools", tools,
             "--permission-mode", "acceptEdits" if write else "default"]
 
 
@@ -208,6 +215,15 @@ def choose_folder(text, root, default):
     except OSError:
         pass
     return best or default
+
+
+def split_steps(answer):
+    """AI 가 정한 PC 조작의 순서"""
+    first, _, rest = answer.strip().partition("\n")
+    if not first.strip("*#` ").startswith(STEPS):
+        return []
+    rows = [first.strip("*#` ")[len(STEPS):], *rest.splitlines()]
+    return [r for r in (re.sub(r"^\s*(?:[-•*]|\d+[.)])\s*", "", x).strip(" `*") for x in rows) if r]
 
 
 def split_plan(answer):

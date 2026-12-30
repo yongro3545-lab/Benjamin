@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import brain
+import pcdo
 import share
 
 BASE = Path(__file__).resolve().parent
@@ -36,9 +37,9 @@ DEFAULTS = {
     "terms": [], "readings": {},
     "speak": True, "opacity": 0.9, "size": 720,
     "camera_allowed": True, "camera_index": 0, "file_folder": "",
-    "wake": True, "wake_words": ["벤자민"], "wake_heard": [], "mic": "", "voice": "M2", "hide_after": 12, "popup_sec": 60, "greet": False, "pause": 1.5, "place": [],
+    "wake": True, "wake_words": ["벤자민"], "wake_heard": [], "mic": "", "voice": "M2", "hide_after": 12, "popup_sec": 60, "greet": False, "pause": 1.5, "place": [], "talk_key": "ctrl+alt",
     "agent": "", "projects_root": "", "agent_timeout": 600, "share_auto": True,
-    "sites": {"EP": "", "메일함": ""}, "brief_at": "", "auto_update": False, "ai_reads_pc": False,
+    "sites": {"EP": "", "메일함": ""}, "site_titles": {}, "brief_at": "", "auto_update": False, "ai_reads_pc": False,
     "precise": True, "follow": True, "keep_sounds": False, "watch_mail": "", "watch_folder": "",
     "routines": [{"name": "출근", "steps": ["아침 브리핑 해 줘", "할 일 알려 줘", "EP 열어 줘"], "at": ""},
                  {"name": "퇴근", "steps": ["오늘 한 일 정리해 줘", "할 일 알려 줘"], "at": ""},
@@ -69,7 +70,7 @@ def save_settings(s):
     path = BASE / "settings.json"
     if path.exists():
         old = json.loads(path.read_text(encoding="utf-8-sig"))
-        old.update({k: s[k] for k in ("wake", "voice", "agent", "mic", "wake_heard", "sites", "brief_at", "auto_update", "ai_reads_pc", "precise", "follow", "keep_sounds", "watch_mail", "watch_folder", "routines", "popup_sec", "greet", "pause", "place", "size")})
+        old.update({k: s[k] for k in ("wake", "voice", "agent", "mic", "wake_heard", "sites", "brief_at", "auto_update", "ai_reads_pc", "precise", "follow", "keep_sounds", "watch_mail", "watch_folder", "routines", "popup_sec", "greet", "pause", "place", "size", "talk_key", "site_titles")})
         path.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -108,7 +109,22 @@ def fits(keyword, said):
     at = said.find(k)
     if at >= 0 and re.match(r"(을|를)?(하는|해주는|하던|할수있는|용)", said[at + len(k):]):      # '메일 정리하는 매크로 만들어 줘'
         return False
-    return at >= 0 and (len(said) <= 20 or at <= 8 or at + len(k) >= len(said) - 7)
+    if at >= 0 and k.endswith("메모") and said[at + len(k):].startswith("장"):      # 메모장은 프로그램 이름
+        return False
+    if at >= 0 and len(said) > 20 and re.match(r"(는데|은데|인데|한데|으면|면은|니까|다고|라고)", said[at + len(k):]):      # '화면에 떠 있는데 위치를 …' 처럼 사정을 말하는 중
+        return False
+    return at >= 0 and (len(said) <= 20 or at <= 6 or at + len(k) >= len(said) - 7)
+
+
+def careful_step(step, said):
+    """AI 가 정한 일 중 먼저 승인받을 것. 검색은 사용자가 말한 낱말만 쓸 때 바로 한다"""
+    d = pcdo.parse(step)
+    if d:
+        return d.ask or d.kind in ("type", "close", "shot") or d.kind == "keys" and d.label in ("저장", "붙여 넣기", "잘라 내기", "엔터", "한 글자 지우기", "탭 닫기", "되돌리기")
+    if "검색" in step:
+        flat = said.replace(" ", "")
+        return any(w not in flat for w in re.sub(r"(을|를)?\s*(인터넷|구글)?(에서)?\s*검색.*", "", step).split())
+    return bool(re.search(r"잠가|잠금|추가|메모해|넣어|취소|지워|끝났|인계|정리.*(되돌|폴더)", step))
 
 
 def launch(command, **kw):
@@ -140,6 +156,7 @@ class Core:
 
     def __init__(self, settings, tools, emit, log_file=BASE / "jarvis_log.jsonl"):
         self.s, self.tools, self.emit, self.log_file = settings, tools, emit, log_file
+        self.can_do = lambda step: pcdo.parse(step) is not None      # 화면 쪽에서 더 넓은 확인으로 바꿔 준다
         self.proc = self.pending = self.whisper = None
         self.history, self.private = [], False
         self.resting, self.last_agent = {}, ""      # 한도가 찬 AI 와 다시 쓸 시각, 마지막에 쓴 AI
@@ -284,9 +301,15 @@ class Core:
 
         def read(kind):
             shared = share.context(kind != "copilot") if self.shared() else ""
-            return (brain.READ.format(folder=folder, plan=brain.PLAN) + (f"\n업무 현황판 (참고 자료):\n{shared}" if shared else "")
+            return (brain.READ.format(folder=folder, plan=brain.PLAN, steps=brain.STEPS, more=brain.MORE, menu=pcdo.MENU) + (f"\n업무 현황판 (참고 자료):\n{shared}" if shared else "")
                     + (f"\n앞선 대화:{past}\n" if past else "") + f"\n사용자의 말: {text}")
         kind, answer = self.delegate(read, folder, False)
+        if answer.strip(" *`#").startswith(brain.MORE.rstrip(":")) and not self.stopped:
+            self.emit("more", text)
+            return ""
+        steps = brain.split_steps(answer)
+        if steps and not self.stopped:                       # 창을 바꾸거나 여는 일: AI 는 순서만 정하고 자비스가 직접 한다
+            return self.take_steps(steps, text, brain.NAMES[kind])
         plan = brain.split_plan(answer)
         if plan and not self.stopped:
             zipped = brain.backup(folder, BASE / "backups")
@@ -303,6 +326,19 @@ class Core:
         self.history.append((text, answer[:400]))
         self.ok = True
         return answer
+
+    def take_steps(self, steps, text, who):
+        """AI 가 정한 PC 조작. 아는 말만 하고, 글 입력이나 창 닫기처럼 되돌리기 어려운 일은 먼저 보여 주고 승인받는다"""
+        good = [s for s in steps[:8] if self.can_do(s)]
+        if not good:
+            return "말씀하신 일을 PC에서 할 방법을 찾지 못했습니다. 조금 나누어서 말씀해 주세요."
+        if any(careful_step(s, text) for s in good) and not self.confirm(f"{who}가 정한 {len(good)}가지를", "\n".join(good)):
+            return "승인되지 않아 하지 않았습니다."
+        self.log("steps", agent=who, steps=[s[:60] for s in good])
+        self.history.append((text, "PC에서 한 일: " + ", ".join(good)))
+        self.ok = True
+        self.emit("steps", good)
+        return ""
 
     def organize(self, title, text, wish=""):
         """대시보드에 떠 있는 메일이나 화면의 글을 AI 로 정리한다. 보내기 전에 꼭 승인을 받는다"""

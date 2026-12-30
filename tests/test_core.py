@@ -115,6 +115,33 @@ class Test(unittest.TestCase):
         self.assertEqual(wait(seen, "answer"), "회의는 열 시입니다.")
         self.assertEqual(calls, [False])
 
+    def test_agent_chooses_pc_steps(self):
+        """AI 는 순서만 정한다. 아는 말만 하고, 글 입력처럼 조심할 일은 승인을 받는다"""
+        self.fake_agent("PC조작:\n1. 크롬 앞으로 가져와 줘\n- 아래로 내려 줘\n- C드라이브 포맷해 줘")
+        core, seen = make(agent="claude")
+        core.submit(core.ask, "크롬에서 아래쪽 좀 보자")
+        self.assertEqual(wait(seen, "steps"), ["크롬 앞으로 가져와 줘", "아래로 내려 줘"])
+        finished(core)
+        for ok in (False, True):
+            self.fake_agent("PC조작:\n메모장 앞으로 가져와 줘\n입력해 줘 안녕하세요")
+            core, seen = make(agent="claude")
+            core.submit(core.ask, "메모장에 인사말 써 줘")
+            cid, _, detail = wait(seen, "confirm")
+            self.assertIn("입력해 줘 안녕하세요", detail)
+            core.answer_confirm(cid, ok)
+            finished(core)
+            self.assertEqual(any(x[0] == "steps" for x in list(seen)), ok)
+
+    def test_agent_waits_for_the_rest(self):
+        self.fake_agent("이어듣기:")
+        core, seen = make(agent="claude")
+        core.submit(core.ask, "내가 말을 하는 과정에서")
+        self.assertEqual(wait(seen, "more"), "내가 말을 하는 과정에서")
+
+    def test_talk_in_the_middle_is_not_an_order(self):
+        self.assertFalse(j.fits("떠 있", "중간에이렇게떠있는데너의위치를어디에두어야할지모르겠어"))
+        self.assertTrue(j.fits("일정", "오늘일정알려줘"))
+
     def test_agent_writes_only_after_confirm(self):
         for ok in (False, True):
             calls = self.fake_agent("작업요청: 표 만들기\nresult.csv 를 만든다", "만들었습니다.")
