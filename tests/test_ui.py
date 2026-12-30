@@ -323,6 +323,16 @@ class Test(unittest.TestCase):
         w.follow_voice(time.monotonic())
         self.assertEqual((got, w.partial), ([("어제 내가 만든 보고서를", True)], None))
 
+    def test_early_sentence_is_said_once(self):
+        w, said = self.w, []
+        w.voice = type("V", (), {"say": lambda s, t: said.append(t), "speaking": False, "stop": lambda s: None, "error": "", "level": 0, "position": 0})()
+        w.on_core("early", "하루 세 잔까지는 괜찮습니다.")
+        w.on_core("answer", "하루 세 잔까지는 괜찮습니다.\n카페인은 400mg까지입니다.")
+        self.assertEqual(said, ["하루 세 잔까지는 괜찮습니다."])
+        w.on_core("answer", "하루 세 잔까지는 괜찮습니다.\n다른 답입니다.")
+        self.assertEqual(len(said), 2)
+        w.voice = None
+
     def test_held_key(self):
         w, ran, said = self.hearing()
         got = []

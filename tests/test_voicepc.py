@@ -14,7 +14,7 @@ import core
 import holdkey
 import pcdo
 import screen
-from wake import Ear, unfinished
+from wake import Ear, Precise, unfinished
 
 
 class Do(unittest.TestCase):
@@ -126,7 +126,9 @@ class Listen(unittest.TestCase):
             self.assertTrue(unfinished(t), t)
         for t in ("보고서를 찾아 줘", "이건 왜 안 될까요", "표로 만들어 주세요", "뭐가 달라졌어"):
             self.assertFalse(unfinished(t), t)
-        for text, end in (("보고서를 찾아 줘", 1.5), ("어제 만든 보고서를", 4.0)):
+        for t in ("오늘 날씨", "내일 회의", "이번 달 실적 보고"):                       # 이름으로 끝난 말은 오래 기다리지 않는다
+            self.assertFalse(unfinished(t), t)
+        for text, end in (("보고서를 찾아 줘", .825), ("작업이 잘 안 돼", 1.5), ("어제 만든 보고서를", 4.0)):
             e, got = self.ear()
             e.pause = 1.5
             e.gather("called", text, np.zeros(1600, np.float32), 10.0)
@@ -134,6 +136,53 @@ class Listen(unittest.TestCase):
             self.assertTrue(e.parts, text)
             e.wait_end(10 + end + .1)
             self.assertFalse(e.parts, text)
+
+
+class Sharp:
+    """정밀 귀 흉내: 소리 길이를 글자로 돌려준다"""
+    on = True
+
+    def __init__(self):
+        self.real = Precise("x", ["벤자민", "메일", "일정", "할 일", "업데이트", "브리핑"])
+        self.real.one = lambda x: f"{len(x)}개"
+        self.asked = []
+
+    def ready(self): return True
+
+    def ahead(self, x):
+        self.asked.append(len(x))
+        return self.real.ahead(x)
+
+
+class Ahead(Listen):
+    def test_listens_while_talking(self):
+        e, got = self.ear("작업이 잘 안 돼")
+        e.precise = s = Sharp()
+        loud, still = np.full(512, .1, np.float32), np.zeros(512, np.float32)
+        e.hold_down()
+        for b in [loud] * 150 + [still] * 40:
+            e.feed(b, 1.0)
+        self.assertEqual(len(s.asked), 1)                          # 아직 키를 떼지 않았는데 앞부분을 듣고 있다
+        for b in [loud] * 60:
+            e.feed(b, 1.0)
+        e.hold_up()
+        e.feed(still, e.release_at + .1)
+        n, parts = s.plan
+        s.real.plan = s.plan
+        self.assertEqual(s.real.text(np.zeros(n, np.float32)), " ".join(f"{k}개" for k in s.asked))
+        self.assertEqual(sum(s.asked), n)
+        self.assertEqual(e.early, [])                              # 다음 말에 섞이지 않는다
+        s.real.plan = s.plan
+        self.assertEqual(s.real.text(np.zeros(1600, np.float32)), "1600개")      # 다른 소리에는 쓰지 않는다
+        os.remove(got[-1][2])
+
+    def test_echo_is_not_speech(self):
+        p = Precise("x", ["벤자민", "메일", "일정", "할 일", "업데이트", "브리핑"])
+        self.assertTrue(p.echo("벤자민 메일 일정 할 일 업데이트 브리핑."))
+        self.assertTrue(p.echo("지금 내가 메일, 일정, 할 일, 업데이트 해 줘"))
+        self.assertFalse(p.echo("메일 일정 할 일 알려 줘"))
+        p.one = lambda x: None
+        self.assertEqual(p.text(np.zeros(1600, np.float32)), "")
 
 
 class Screen(unittest.TestCase):
