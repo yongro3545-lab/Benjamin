@@ -169,6 +169,7 @@ def tell(kind, place, word, part, data, now=None):
     most = max((chance(k) for _, k in hours), default=0)
     first_wet = next(((t, k) for t, k in hours if chance(k) >= 50), None)
     what = fall([h["weather_code"][k] for _, k in hours if chance(k) >= 50])
+    light = [k for _, k in hours if h["weather_code"][k] >= 51]
     clock = lambda n: ("밤 12시" if n == 0 else "낮 12시" if n == 12 else f"오전 {n}시" if n < 12 else f"오후 {n - 12}시")
     raining = day == now.date() and not part and data["current"]["weather_code"] >= 51
     if raining:
@@ -176,6 +177,9 @@ def tell(kind, place, word, part, data, now=None):
         rain = f"지금 {what}{'가' if what == '비' else '이'} 오고 있으니 우산을 챙기세요."
     elif first_wet:
         rain = f"{clock(first_wet[0].hour)}쯤부터 {what} 소식이 있으니 우산을 챙기세요."
+    elif light:                                             # 확률은 낮은데 약한 비나 눈이 그려진 예보
+        what = fall([h["weather_code"][k] for k in light])
+        rain = f"확률은 낮지만 {what}{'가' if what == '비' else '이'} 조금 올 수 있습니다."
     else:
         rain = f"{'앞으로 ' if day == now.date() and not part else ''}비나 눈 올 확률은 {most}%입니다."
     if part:
@@ -191,7 +195,7 @@ def tell(kind, place, word, part, data, now=None):
     cur = f" 지금은 {deg(c['temperature_2m'])}, 체감 {deg(c['apparent_temperature'])}입니다." if day == now.date() and not part else ""
     if kind == "비":
         yes = raining or first_wet
-        said = f"{'네, ' if yes else '아니요, '}{when} {topic(place)} " + (rain if yes else f"비나 눈 소식이 없습니다. 확률은 {most}%입니다.")
+        said = f"{'네, ' if yes else '' if light else '아니요, '}{when} {topic(place)} " + (rain if yes or light else f"비나 눈 소식이 없습니다. 확률은 {most}%입니다.")
     else:
         said = head + cur + " " + rain
     body = [f"{t.hour}시  {sky(h['weather_code'][k])}, {deg(h['temperature_2m'][k])}, 비·눈 {chance(k)}%" for t, k in hours if part or (t.hour - hours[0][0].hour) % 3 == 0]

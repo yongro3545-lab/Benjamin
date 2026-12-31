@@ -81,6 +81,9 @@ class Weather(unittest.TestCase):
         self.assertTrue(weather.tell("비", "부산", "모레", "", rain)[0].startswith("아니요, 모레"))
         self.assertIn("목요일에 눈 소식", weather.tell("날씨", "부산", "이번주", "", fake({(1, 9)}, 73))[0])
         self.assertIn("지금 비가 오고 있으니", weather.tell("날씨", "부산", "", "", fake(cur=63))[0])
+        light = fake({(1, 9)}, 71)
+        light["hourly"]["precipitation_probability"] = [0] * 360
+        self.assertEqual(weather.tell("비", "부산", "내일", "", light)[0], "내일 부산은 확률은 낮지만 눈이 조금 올 수 있습니다.")
         past = weather.tell("날씨", "부산", "", "", fake({(0, 5)}))[0]                  # 새벽에 그친 비
         self.assertIn("맑음", past)
         self.assertNotIn("우산", past)
