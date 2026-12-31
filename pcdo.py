@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 
+import mic
 import pcinfo
 import phrases
 
@@ -69,8 +70,35 @@ TOOLS = {"제어판": "control.exe", "장치관리자": "devmgmt.msc", "캡처�
 MENU = """엑셀 열어 줘 (시작 메뉴에 있는 프로그램 이름) / 크롬 앞으로 가져와 줘 / 엑셀 창 최대화해 줘 / 엑셀 창 최소화해 줘 / 엑셀 왼쪽에 붙여 줘 / 크롬 오른쪽에 붙여 줘 / 크롬 창 닫아 줘 / 창 다 내려 줘
 다운로드 폴더 열어 줘 (문서, 바탕화면, 사진) / 보고서 파일 찾아 줘 / EP 열어 줘 / 환율 검색해 줘 / 블루투스 설정 열어 줘 (와이파이, 디스플레이, 소리, 프린터, 전원) / 제어판 열어 줘
 저장해 줘 / 복사해 줘 / 붙여 넣어 줘 / 실행 취소해 줘 / 전체 선택해 줘 / 새 탭 열어 줘 / 탭 닫아 줘 / 새로고침해 줘 / 아래로 내려 줘 / 위로 올려 줘 / 화면 확대해 줘 / 화면 캡처해 줘 / 입력해 줘 (넣을 글)
-음악 재생해 줘 / 다음 곡 틀어 줘 / 소리 키워 줘 / 소리 줄여 줘 / 음소거 해 줘 / 화면 잠가 줘
-메일 정리해 줘 / 화면 정리해 줘 / 오늘 일정 알려 줘 / 일정 추가해 줘 내일 오후 2시 회의 / 10분 뒤에 알려 줘 커피 / 할 일 추가해 줘 견적서 확인 / 할 일 알려 줘 / 메모해 줘 (내용) / 컴퓨터 상태 알려 줘 / 프로그램 상태 알려 줘"""
+음악 재생해 줘 / 다음 곡 틀어 줘 / 소리 키워 줘 / 소리 줄여 줘 / 볼륨 40으로 해 줘 (0~100) / 음소거 해 줘 / 화면 잠가 줘
+메일 정리해 줘 / 화면 정리해 줘 / 오늘 일정 알려 줘 / 부산 내일 날씨 알려 줘 / 일정 추가해 줘 내일 오후 2시 회의 / 10분 뒤에 알려 줘 커피 / 할 일 추가해 줘 견적서 확인 / 할 일 알려 줘 / 메모해 줘 (내용) / 컴퓨터 상태 알려 줘 / 프로그램 상태 알려 줘"""
+
+
+DIGIT = {c: i for i, c in enumerate("영일이삼사오육칠팔구")}
+
+
+def number(word):
+    """'40', '사십오', '백' 을 수로. 수가 아니면 None"""
+    if word.isdigit():
+        return int(word)
+    if word in ("백", "일백"):
+        return 100
+    if word in ("영", "공"):
+        return 0
+    m = re.fullmatch(r"(?:([이삼사오육칠팔구])?(십))?([일이삼사오육칠팔구])?", word)
+    return (DIGIT.get(m[1], 1) * 10 if m[2] else 0) + DIGIT.get(m[3], 0) if m and word else None
+
+
+def loud(t):
+    """'볼륨 40으로', '소리 10 줄여'. 정한 값은 ("to", 수), 더하고 빼는 것은 ("by", 수). 아니면 None"""
+    m = re.fullmatch(r"(?:컴퓨터|피씨|스피커|지금)?(?:소리|볼륨|음량|사운드)(?:크기)?" + O + r"(?:(\d{1,3}|[영공일이삼사오육칠팔구십백]{1,4})(?:%|퍼센트|프로)?(?:정도|쯤|만큼|만)?|(절반|반|최대|최고))(으로|로|까지)?" + O
+                     + r"(?:(올려|키워|높여|높이|크게)|(줄여|낮춰|내려|작게)|맞춰|설정해?|바꿔|변경해?|조절해?|해)?" + E, t)
+    if not m:
+        return None
+    n = {"절반": 50, "반": 50, "최대": 100, "최고": 100}[m[2]] if m[2] else number(m[1])
+    if n is None:
+        return None
+    return ("to", n) if m[2] or m[3] or not (m[4] or m[5]) else ("by", n if m[4] else -n)
 
 
 def parse(text):
@@ -83,6 +111,8 @@ def parse(text):
     t = phrases.bare(text).lower()
     if not 2 <= len(t) <= 30:
         return None
+    if want := loud(t):
+        return Do("volume", want, "볼륨", False)
     for shape, keys, say in KEYS:
         if shape.fullmatch(t):
             return Do("keys", keys, say, False)
@@ -202,6 +232,14 @@ def run(d):
         else:
             subprocess.Popen(["shutdown", "/r" if d.arg == "다시 시작" else "/s", "/t", "20"], creationflags=0x08000000)
         return f"20초 뒤에 컴퓨터를 {d.arg}합니다. 저장하지 않은 파일이 있으면 저장해 주세요." if d.arg != "절전" else "절전으로 바꿉니다."
+    if d.kind == "volume":
+        way, n = d.arg
+        if way == "to" and n > 100:
+            raise ValueError("볼륨은 0에서 100까지입니다. 다시 말씀해 주세요.")
+        got = mic.speaker(n) if way == "to" else mic.speaker(by=n)
+        if got is None:
+            raise ValueError("스피커 볼륨을 바꾸지 못했습니다. 스피커가 연결되어 있는지 확인해 주세요.")
+        return f"볼륨을 {got}%로 맞췄습니다."
     let_go()
     if d.kind == "desktop":
         press((WIN, 0x4D))
