@@ -68,6 +68,16 @@
     "args": [{"name": "text", "description": "말한 내용", "pattern": "[^\r\n]{1,200}", "extract": "(.+)"}]
   },
   {
+    "name": "weather",
+    "label": "날씨",
+    "description": "지역과 날의 날씨, 기온, 비 소식을 알려 준다 (Open-Meteo)",
+    "keywords": ["날씨알려", "비소식알려"],
+    "example": "오늘 날씨 알려 줘",
+    "risk": "read",
+    "command": ["{python}", "weather.py", "{text}"],
+    "args": [{"name": "text", "description": "말한 내용", "pattern": "[^\\r\\n]{1,200}", "extract": "(.+)"}]
+  },
+  {
     "name": "apps",
     "label": "프로그램 상태",
     "description": "열린 프로그램과 응답 상태, 메모리와 CPU 를 읽는다",

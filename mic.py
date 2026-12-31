@@ -53,8 +53,10 @@ def find(name):
     return None
 
 
-def endpoint(change=False):
-    """Windows 기본 마이크의 (음소거, 음량 0~1). change=True 면 음소거를 풀고 음량을 90%로 올린다. 모르면 None"""
+def endpoint(change=False, flow=1, by=None):
+    """Windows 기본 마이크(flow=1)나 스피커(flow=0)의 (음소거, 음량 0~1). 모르면 None
+
+    change=True 면 음소거를 풀고 음량을 90%로, 수(0~1)면 그 값으로 맞춘다. by 는 지금 값에 더할 양"""
     if not WINDOWS:
         return None
     try:
@@ -85,13 +87,21 @@ def endpoint(change=False):
         except OSError:
             pass
         e = comtypes.CoCreateInstance(GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"), Enumerator)
-        v = e.GetDefaultAudioEndpoint(1, 0).Activate(ctypes.byref(Volume._iid_), 23, None).QueryInterface(Volume)
-        if change:
+        v = e.GetDefaultAudioEndpoint(flow, 0).Activate(ctypes.byref(Volume._iid_), 23, None).QueryInterface(Volume)
+        if by is not None:
+            change = v.GetMasterVolumeLevelScalar() + by
+        if change is not False:
             v.SetMute(0, None)
-            v.SetMasterVolumeLevelScalar(.9, None)
+            v.SetMasterVolumeLevelScalar(.9 if change is True else min(max(float(change), 0.), 1.), None)
         return bool(v.GetMute()), float(v.GetMasterVolumeLevelScalar())
-    except (ImportError, OSError, ValueError, AttributeError):
+    except Exception:                                      # 장치가 없으면 comtypes.COMError 가 난다
         return None
+
+
+def speaker(to=None, by=None):
+    """스피커 볼륨(0~100)을 맞추고 맞춘 값을 돌려준다. 둘 다 없으면 읽기만 한다. 못 하면 None"""
+    got = endpoint(False if to is None else to / 100, 0, None if by is None else by / 100)
+    return None if got is None else round(got[1] * 100)
 
 
 def verdict(problem, state, heard_any, silent, loudest, heard):

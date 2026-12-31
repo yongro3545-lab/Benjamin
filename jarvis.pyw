@@ -41,6 +41,7 @@ import pcdo
 import phrases
 import summary
 import voice
+import weather
 from voice import VOICES, Voice
 from popup import Popup
 from learner import MAYBE, NO, SURE, YES, Learner, near, plain
@@ -979,6 +980,11 @@ class Hologram(QWidget):
             self.update_app(False)
         elif m := re.fullmatch(r"(?:이|지금|현재|여기)?(?:화면|페이지|주소|사이트|창)?(?:을|를|좀)?(메일함|메일|이피|EP|ep)(?:으로|로|주소로)(?:등록|저장|기억)(?:해)?(?:줘|주세요)?", t):
             self.core.submit(self.keep_site, "메일함" if m[1].startswith("메일") else "EP")
+        elif place := weather.home(text):
+            self.s["city"] = place
+            C.save_settings(self.s)
+            self.scene.set_state("done", "날씨 지역")
+            self.say(f"{place}, 기억했습니다. 지역을 말하지 않으면 {place} 날씨를 알려 드리겠습니다.")
         elif d := pcdo.parse(text):
             if d.kind == "shot":
                 self.shot()
@@ -1096,7 +1102,7 @@ class Hologram(QWidget):
         """AI 없이 할 수 있는 말인지 (실행하지 않고 확인만)"""
         c = phrases.canon(text)
         t = c.replace(" ", "")
-        if c != phrases.repair(text) or self.known(c) or pcdo.parse(c) or self.learner.nearest(c)[1] >= .88 or extra.calc(c):
+        if c != phrases.repair(text) or self.known(c) or pcdo.parse(c) or weather.home(c) or self.learner.nearest(c)[1] >= .88 or extra.calc(c):
             return True
         if re.search(r"(검색|찾아|추가|등록|취소|키워|올려|줄여|낮춰|음소거|잠가|알려|알람)(해)?(줘|주세요)", t) and re.search(r"검색|파일|일정|알림|소리|볼륨|뒤에|시에|분에", t):
             return True
@@ -1585,6 +1591,8 @@ class Hologram(QWidget):
                 return False
             self.command(text)
         say, score = self.learner.nearest(phrases.canon(text))
+        if weather.canon(phrases.bare(text)) not in (None, say):      # '부산 날씨'의 소리를 '오늘 날씨'로 배우지 않는다
+            score = 0
         self.learned(say if score >= .9 and len(parts) == 1 else "", heard, sound, True)
         return True
 

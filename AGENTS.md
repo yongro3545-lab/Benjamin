@@ -8,7 +8,7 @@ Windows에서 돌아가는 개인 음성 비서다. 사용자는 한국어로 �
 - `wake.py` 이름 듣기와 두 번째 귀(Precise), `myvoice.py` 내 목소리 등록, `learner.py` 내 발음 학습, `phrases.py` 여러 말투를 정해진 지시로 바꾸기(새 업무나 표현을 더하면 여기와 `tests/test_phrases.py`에도 더한다), `mic.py` 마이크 점검. 소리를 내거나 장치 목록을 다시 읽을 때는 `mic.SOUND`를 잡는다(겹치면 프로그램이 죽는다)
 - `pcdo.py` 말로 PC 다루기(창, 단축키, 입력, 폴더·설정). AI가 시킬 수 있는 일은 `MENU`에 적힌 말뿐이다. `holdkey.py` 누르고 있는 동안 듣기
 - `popup.py` 답변 팝업, `summary.py` 답을 요점으로 줄이기, `doctor.py`·`check.bat` 자가 진단, `guard.py` 갑자기 꺼지면 다시 켜기
-- `pcinfo.py` 일정·메일·프로그램·하루 정리, `screen.py` 화면 글 읽기, `digest.py` 기한·요청 뽑기, `agenda.py` 일정과 알림, `extra.py` 할 일·문서·폴더 정리·주간 정리·계산
+- `pcinfo.py` 일정·메일·프로그램·하루 정리, `screen.py` 화면 글 읽기, `digest.py` 기한·요청 뽑기, `agenda.py` 일정과 알림, `extra.py` 할 일·문서·폴더 정리·주간 정리·계산, `weather.py` 날씨(Open-Meteo, 늘 볼 지역은 `settings.json`의 `city`)
 - `builtin.json` 기본 업무, `tools.json` 사용자가 추가한 업무, `setup.pyw` 설치와 업데이트, `company.bat`·`home.bat` 한 번에 업데이트하고 AI 연결하기(ASCII, CRLF로 쓴다)
 
 ## 업무 추가하기
