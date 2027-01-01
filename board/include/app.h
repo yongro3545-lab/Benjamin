@@ -1,7 +1,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "1.0.0"
+#define FW_VERSION "1.1.0"
 
 // 보드에 고정된 배선. 화면의 CS 만 V1(9)과 V1.1(46)이 달라 켤 때 알아낸다
 #define PIN_LCD_CLK 10
@@ -29,6 +29,7 @@ void uiShow(const Shown &s);
 void uiClock(const char *clock, const char *date);
 void uiLink(bool online);
 void uiLoop();
+int uiSpeed(int *ms);
 void uiWake();
 void uiPress(const char *action);
 void sendEvent(const char *action, const char *id);

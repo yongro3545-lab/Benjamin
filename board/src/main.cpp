@@ -75,7 +75,10 @@ static void onLine() {
   } else if (!strcmp(t, "ping")) {
     uiClock(d["clock"] | "", d["date"] | "");
     JsonDocument r;
+    int ms;
     r["t"] = "pong";
+    r["fps"] = uiSpeed(&ms);
+    r["ms"] = ms;
     sendLine(r);
   }
 }

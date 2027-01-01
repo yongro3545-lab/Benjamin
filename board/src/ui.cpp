@@ -1,51 +1,54 @@
-// 화면: 은빛 고리와 두 눈, 승인을 기다릴 때는 황금빛
+// 화면: 홀로그램 헬멧이 표정과 몸짓으로 상태를 알리고, 읽어야 하는 글(답, 승인 내용)만 글자로 보인다
 #include <Arduino_GFX_Library.h>
 #include <Wire.h>
 #include <lvgl.h>
+#include <math.h>
 #include "app.h"
+#include "face.h"
 
 LV_FONT_DECLARE(font_kr_20);
 LV_FONT_DECLARE(font_kr_26);
 
-static const uint32_t SILVER = 0xC9D3DF, GOLD = 0xFFBE5A, RED = 0xFF8D7A, GREY = 0x6B7683;
-static const uint32_t DIM_AFTER = 60000, OFF_AFTER = 900000, TOUCH_GUARD = 700;
-static const int BODY_Y = 244;
+static const uint32_t SILVER = 0xC9D3DF, GOLD = 0xFFC454, RED = 0xFF8070, STEEL = 0x141C26, BLUE = 0x1EB0FF;
+static const uint32_t DIM_AFTER = 60000, SLEEP_AFTER = 120000, OFF_AFTER = 900000, TOUCH_GUARD = 700;
 
 static Arduino_CO5300 *panel;
-static lv_obj_t *dot, *badge, *clk, *ring, *eyes[2], *title, *body, *bigClock, *dateText, *btn[3], *btnText[3];
+static lv_obj_t *face, *dot, *clk, *title, *body, *bigClock, *dateText, *btn[3];
+static lv_image_dsc_t picture;
+static uint16_t *pixels;
 static Shown now_;
 static bool online = false;
 static int bright = 200;
-static uint32_t lastActive = 0, nextBlink = 3000, blinkEnd = 0, askedAt = 0;
+static uint32_t lastActive = 0, askedAt = 0;
+static float scale = 1, centerY = 228;                       // 얼굴의 크기와 자리는 미끄러지듯 바뀐다
+static uint32_t drawMs = 0, frames = 0;
 
 static bool is(const char *s) { return !strcmp(now_.status, s); }
 static bool asking() { return online && now_.id[0]; }
 static bool working() { return online && (is("thinking") || is("acting")); }
 static bool resting() { return online && !asking() && is("idle") && !now_.text[0]; }
 
-static const char *badgeText() {
-  static const char *names[][2] = {{"idle", "대기"}, {"listening", "듣는 중"}, {"thinking", "생각 중"}, {"acting", "하는 중"},
-                                   {"speaking", "말하는 중"}, {"confirm", "승인 대기"}, {"done", "완료"}, {"error", "확인 필요"}};
-  if (!online) return "연결 중";
-  for (auto &n : names) if (is(n[0])) return n[1];
-  return "";
+static Mood moodNow() {
+  if (!online) return M_SLEEP;
+  if (asking()) return M_ASK;
+  if (is("listening")) return M_LISTEN;
+  if (is("thinking")) return M_THINK;
+  if (is("acting")) return M_ACT;
+  if (is("speaking")) return M_SPEAK;
+  if (is("done")) return M_DONE;
+  if (is("error")) return M_ERROR;
+  return millis() - lastActive > SLEEP_AFTER ? M_SLEEP : M_IDLE;
 }
 
-static int eyeHeight() {
-  if (!online || is("error")) return 8;
-  if (asking() || is("listening")) return 54;
-  if (working()) return 20;
-  if (is("done") || is("speaking")) return 30;
-  return 42;
+// 듣는 중, 생각 중 같은 안내말은 몸짓이 대신한다. 이때 글로는 알아들은 말("> …")만 보인다
+static const char *bodyText() {
+  if (!online) return "PC에서 벤자민을 켜면\n저절로 연결됩니다.";
+  if (asking() || !(working() || is("listening"))) return now_.text;
+  return now_.text[0] == '>' ? now_.text + 1 + (now_.text[1] == ' ') : "";
 }
 
-static void setEyes(int h) {
-  bool small = asking();
-  if (small) h = h > 4 ? 32 : 3;
-  for (int i = 0; i < 2; i++) {
-    lv_obj_set_size(eyes[i], small ? 17 : 28, h);
-    lv_obj_align(eyes[i], LV_ALIGN_CENTER, (i ? 1 : -1) * (small ? 16 : 27), 0);
-  }
+static const char *titleText() {
+  return asking() || (online && is("error")) ? now_.title : "";
 }
 
 static void setBright(int v) {
@@ -57,36 +60,35 @@ void uiWake() {
   setBright(200);
 }
 
+static void layout(float *size, float *y) {
+  bool text = bodyText()[0] || titleText()[0];
+  if (asking()) { *size = .56f; *y = 76; }
+  else if (resting()) { *size = 1; *y = 172; }
+  else if (text && (working() || (online && is("listening")))) { *size = 1; *y = 180; }      // 알아들은 말은 아래에 작게
+  else if (text) { *size = .78f; *y = 122; }
+  else { *size = 1; *y = working() ? 190 : 228; }
+}
+
 static void refresh() {
-  bool ask = asking(), busy = working() || (online && is("speaking"));
-  uint32_t rgb = !online ? GREY : ask || is("done") ? GOLD : is("error") ? RED : SILVER;
-  lv_color_t c = lv_color_hex(rgb);
-  lv_obj_set_style_arc_color(ring, c, LV_PART_INDICATOR);
-  lv_obj_set_style_text_color(badge, c, 0);
-  for (auto *e : eyes) lv_obj_set_style_bg_color(e, c, 0);
+  bool ask = asking(), busy = working() || (online && is("speaking")), rest = resting();
+  bool heard = working() || (online && is("listening"));
   lv_obj_set_style_bg_color(dot, lv_color_hex(online ? 0x5FE3B0 : 0x777777), 0);
-  lv_arc_set_value(ring, working() ? 30 : 100);
-  if (!working()) lv_arc_set_rotation(ring, 270);
-  lv_label_set_text(badge, badgeText());
-  lv_label_set_text(title, online ? now_.title : "벤자민을 찾는 중");
-  lv_label_set_text(body, online ? now_.text : "PC에서 벤자민을 켜면\n저절로 연결됩니다.");
-  bool rest = resting();
-  lv_obj_set_flag(title, LV_OBJ_FLAG_HIDDEN, rest);
-  lv_obj_set_flag(body, LV_OBJ_FLAG_HIDDEN, rest);
-  lv_obj_set_flag(clk, LV_OBJ_FLAG_HIDDEN, rest || !online);
-  lv_obj_set_flag(bigClock, LV_OBJ_FLAG_HIDDEN, !rest);
-  lv_obj_set_flag(dateText, LV_OBJ_FLAG_HIDDEN, !rest);
-  // 승인할 때는 얼굴을 줄이고 무엇을 승인하는지 더 많이 보여 준다
-  int face = ask ? 88 : 144, titleY = ask ? 142 : 206, bodyY = ask ? 218 : BODY_Y;
-  lv_obj_set_size(ring, face, face);
+  lv_label_set_text(title, titleText());
+  lv_label_set_text(body, bodyText());
+  lv_obj_set_style_text_color(title, lv_color_hex(ask ? GOLD : RED), 0);
+  lv_obj_set_style_text_color(body, lv_color_hex(heard || !online ? 0x8E9BAB : 0xEEF2F6), 0);
+  int titleY = ask ? 148 : 228, bodyY = ask ? 222 : heard ? 326 : titleText()[0] ? 268 : 232;
   lv_obj_set_height(title, ask ? 72 : 36);
   lv_obj_align(title, LV_ALIGN_TOP_MID, 0, titleY);
   lv_obj_align(body, LV_ALIGN_TOP_MID, 0, bodyY);
-  lv_obj_set_height(body, LCD_H - bodyY - (ask || busy ? 88 : 20));
+  lv_obj_set_height(body, LCD_H - bodyY - (ask || busy ? 88 : 16));
+  lv_obj_set_flag(clk, LV_OBJ_FLAG_HIDDEN, rest || !online);
+  lv_obj_set_flag(bigClock, LV_OBJ_FLAG_HIDDEN, !rest);
+  lv_obj_set_flag(dateText, LV_OBJ_FLAG_HIDDEN, !rest);
   lv_obj_set_flag(btn[0], LV_OBJ_FLAG_HIDDEN, !ask);
   lv_obj_set_flag(btn[1], LV_OBJ_FLAG_HIDDEN, !ask);
   lv_obj_set_flag(btn[2], LV_OBJ_FLAG_HIDDEN, ask || !busy);
-  setEyes(eyeHeight());
+  faceMood(moodNow(), millis());
 }
 
 void uiShow(const Shown &s) {
@@ -166,20 +168,34 @@ static lv_obj_t *label(const lv_font_t *font, int y, int w, int h) {
   return l;
 }
 
-static void button(int i, const char *name, uint32_t rgb, int w, lv_align_t at, int dx) {
+static void button(int i, const char *name, uint32_t rgb, bool solid, int w, lv_align_t at, int dx) {
   lv_obj_t *b = btn[i] = lv_button_create(lv_screen_active());
+  lv_color_t c = lv_color_hex(rgb);
   lv_obj_set_size(b, w, 62);
   lv_obj_align(b, at, dx, -16);
-  lv_obj_set_style_radius(b, 18, 0);
+  lv_obj_set_style_radius(b, 14, 0);
   lv_obj_set_style_shadow_width(b, 0, 0);
-  lv_obj_set_style_bg_color(b, lv_color_hex(rgb), 0);
+  lv_obj_set_style_bg_color(b, solid ? c : lv_color_hex(STEEL), 0);
+  lv_obj_set_style_border_width(b, 2, 0);
+  lv_obj_set_style_border_color(b, c, 0);
   lv_obj_set_style_bg_color(b, lv_color_white(), LV_STATE_PRESSED);
   lv_obj_add_event_cb(b, onButton, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-  btnText[i] = lv_label_create(b);
-  lv_obj_set_style_text_font(btnText[i], &font_kr_26, 0);
-  lv_obj_set_style_text_color(btnText[i], lv_color_hex(0x0B0F14), 0);
-  lv_label_set_text(btnText[i], name);
-  lv_obj_center(btnText[i]);
+  if (name) {
+    lv_obj_t *l = lv_label_create(b);
+    lv_obj_set_style_text_font(l, &font_kr_26, 0);
+    lv_obj_set_style_text_color(l, solid ? lv_color_hex(0x1A1002) : c, 0);
+    lv_label_set_text(l, name);
+    lv_obj_center(l);
+  } else {                                                   // 멈춤 표시 ■
+    lv_obj_t *q = lv_obj_create(b);
+    lv_obj_remove_style_all(q);
+    lv_obj_set_size(q, 20, 20);
+    lv_obj_set_style_radius(q, 4, 0);
+    lv_obj_set_style_bg_opa(q, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(q, c, 0);
+    lv_obj_remove_flag(q, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(q);
+  }
 }
 
 void uiBegin(int cs) {
@@ -209,60 +225,77 @@ void uiBegin(int cs) {
   lv_obj_t *s = lv_screen_active();
   lv_obj_set_style_bg_color(s, lv_color_black(), 0);
   lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
-  dot = lv_obj_create(s);
-  lv_obj_set_size(dot, 10, 10);
-  lv_obj_set_style_radius(dot, 5, 0);
-  lv_obj_set_style_border_width(dot, 0, 0);
-  lv_obj_set_pos(dot, 26, 24);
-  badge = label(&font_kr_20, 16, 0, 0);
-  clk = label(&font_kr_20, 16, 0, 0);
-  lv_obj_align(clk, LV_ALIGN_TOP_RIGHT, -22, 16);
-
-  ring = lv_arc_create(s);
-  lv_obj_set_size(ring, 144, 144);
-  lv_obj_align(ring, LV_ALIGN_TOP_MID, 0, 50);
-  lv_arc_set_rotation(ring, 270);
-  lv_arc_set_bg_angles(ring, 0, 360);
-  lv_obj_remove_style(ring, nullptr, LV_PART_KNOB);
-  lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_style_arc_width(ring, 4, LV_PART_MAIN);
-  lv_obj_set_style_arc_width(ring, 4, LV_PART_INDICATOR);
-  lv_obj_set_style_arc_color(ring, lv_color_hex(0x20262E), LV_PART_MAIN);
-  for (auto &e : eyes) {
-    e = lv_obj_create(ring);
-    lv_obj_set_size(e, 28, 42);
-    lv_obj_set_style_radius(e, 14, 0);
-    lv_obj_set_style_border_width(e, 0, 0);
-    lv_obj_remove_flag(e, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+  size_t room = FACE_N * FACE_N * 2;
+  pixels = (uint16_t *)heap_caps_aligned_alloc(16, room, MALLOC_CAP_SPIRAM);
+  if (pixels && faceBegin()) {
+    memset(pixels, 0, room);
+    picture.header.magic = LV_IMAGE_HEADER_MAGIC;
+    picture.header.cf = LV_COLOR_FORMAT_RGB565;
+    picture.header.w = picture.header.h = FACE_N;
+    picture.header.stride = FACE_N * 2;
+    picture.data_size = room;
+    picture.data = (const uint8_t *)pixels;
+    face = lv_image_create(s);
+    lv_image_set_src(face, &picture);
+    lv_obj_add_flag(face, LV_OBJ_FLAG_CLICKABLE);            // 얼굴을 누르면 이름을 부르지 않아도 듣는다
+    lv_obj_add_event_cb(face, onFace, LV_EVENT_CLICKED, nullptr);
   }
-  lv_obj_t *face = lv_obj_create(s);          // 얼굴을 누르면 이름을 부르지 않아도 듣는다
-  lv_obj_remove_style_all(face);
-  lv_obj_set_size(face, 200, 180);
-  lv_obj_align(face, LV_ALIGN_TOP_MID, 0, 40);
-  lv_obj_add_flag(face, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_add_event_cb(face, onFace, LV_EVENT_CLICKED, nullptr);
-
+  dot = lv_obj_create(s);
+  lv_obj_set_size(dot, 8, 8);
+  lv_obj_set_style_radius(dot, 4, 0);
+  lv_obj_set_style_border_width(dot, 0, 0);
+  lv_obj_set_pos(dot, 22, 24);
+  clk = label(&font_kr_20, 14, 0, 0);
+  lv_obj_align(clk, LV_ALIGN_TOP_LEFT, 38, 14);
+  lv_obj_set_style_text_color(clk, lv_color_hex(0x8E9BAB), 0);
   title = label(&font_kr_26, 206, 260, 32);
-  body = label(&font_kr_20, BODY_Y, 256, 190);
-  bigClock = label(&lv_font_montserrat_48, 236, 0, 0);
+  body = label(&font_kr_20, 244, 256, 190);
+  bigClock = label(&lv_font_montserrat_48, 336, 0, 0);
   lv_obj_set_style_text_color(bigClock, lv_color_hex(SILVER), 0);
-  dateText = label(&font_kr_20, 300, 0, 0);
+  dateText = label(&font_kr_20, 398, 0, 0);
   lv_obj_set_style_text_color(dateText, lv_color_hex(0x8E9BAB), 0);
-  button(0, "승인", GOLD, 120, LV_ALIGN_BOTTOM_LEFT, 14);
-  button(1, "취소", 0xB9C4D1, 120, LV_ALIGN_BOTTOM_RIGHT, -14);
-  button(2, "멈추기", 0xB9C4D1, 252, LV_ALIGN_BOTTOM_MID, 0);
+  button(0, "승인", GOLD, true, 120, LV_ALIGN_BOTTOM_LEFT, 14);
+  button(1, "취소", SILVER, false, 120, LV_ALIGN_BOTTOM_RIGHT, -14);
+  button(2, nullptr, BLUE, false, 120, LV_ALIGN_BOTTOM_MID, 0);
   refresh();
+}
+
+static void animate(uint32_t now) {
+  static uint32_t last = 0;
+  uint32_t gap = bright < 200 ? 80 : 33;                     // 어두울 때는 덜 그려 열을 줄인다
+  if (!face || !bright || now - last < gap) return;
+  float dt = (now - last) / 1000.0f, size, y;
+  last = now;
+  layout(&size, &y);
+  float k = dt > .3f ? 1 : 1 - expf(-dt * 8);
+  scale += (size - scale) * k;
+  centerY += (y - centerY) * k;
+  faceMood(moodNow(), now);
+  uint32_t began = millis();
+  faceDraw(pixels, now, scale);
+  drawMs += millis() - began;
+  frames++;
+  lv_obj_set_pos(face, (LCD_W - FACE_N) / 2, (int)(centerY - FACE_N / 2));
+  lv_obj_invalidate(face);
+}
+
+int uiSpeed(int *ms) {                                       // 지난번 물은 뒤로 1초에 그린 장수
+  static uint32_t last = 0;
+  uint32_t now = millis(), span = now - last;
+  int fps = span ? frames * 1000 / span : 0;
+  *ms = frames ? drawMs / frames : 0;
+  last = now;
+  frames = drawMs = 0;
+  return fps;
 }
 
 void uiLoop() {
   uint32_t now = millis();
-  if (!blinkEnd && now > nextBlink) { setEyes(4); blinkEnd = now + 120; }
-  if (blinkEnd && now > blinkEnd) { setEyes(eyeHeight()); blinkEnd = 0; nextBlink = now + random(2500, 6000); }
-  if (working()) lv_arc_set_rotation(ring, (now / 4) % 360);
   if (!asking() && !working()) {
     uint32_t quiet = now - lastActive;
-    if (quiet > OFF_AFTER) setBright(0);      // 오래 쉬면 화면을 꺼 아몰레드에 자국이 남지 않게 한다
-    else if (quiet > DIM_AFTER) setBright(35);
+    if (quiet > OFF_AFTER) setBright(0);                     // 오래 쉬면 화면을 꺼 아몰레드에 자국이 남지 않게 한다
+    else if (quiet > DIM_AFTER) setBright(45);
   }
+  animate(now);
   lv_timer_handler();
 }
