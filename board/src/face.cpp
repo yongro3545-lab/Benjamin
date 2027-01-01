@@ -4,11 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include "face.h"
+int faceFast = 0;                                            // 빠른 메모리에 잡힌 장수 (0~2)
 #ifdef ARDUINO
   #include <esp_heap_caps.h>
   static uint8_t *room(size_t n) {
-    void *p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    return (uint8_t *)(p ? p : heap_caps_malloc(n, MALLOC_CAP_SPIRAM));
+    void *p = heap_caps_aligned_alloc(16, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    faceFast += p != nullptr;
+    return (uint8_t *)(p ? p : heap_caps_aligned_alloc(16, n, MALLOC_CAP_SPIRAM));
   }
 #else
   static uint8_t *room(size_t n) { return (uint8_t *)malloc(n); }
@@ -117,8 +119,9 @@ static void line(uint8_t *p, V2 a, V2 b, float v) {          // 가장자리가 
   if (n > 2 * N) return;
   float sx = dx / n, sy = dy / n, x = a.x, y = a.y;
   for (int i = 0; i < n; i++, x += sx, y += sy) {
-    float m = steep ? x : y, f = floorf(m);
-    int w = (int)((m - f) * v), k = (int)f, o = (int)(steep ? y : x);
+    float m = (steep ? x : y) + 1024;                        // 음수여도 내림이 되게
+    int k = (int)m, w = (int)((m - k) * v), o = (int)((steep ? y : x) + 1024) - 1024;
+    k -= 1024;
     if (steep) { add(p, k, o, (int)v - w); add(p, k + 1, o, w); }
     else { add(p, o, k, (int)v - w); add(p, o, k + 1, w); }
   }
@@ -179,30 +182,44 @@ static void fillTri(V2 a, V2 b, V2 c, int v) {               // 뒤의 것을 �
 }
 
 static void glowPoly(const V2 *q, int n, float glow, float v) {       // 속이 찬 빛과 그 둘레의 번짐
-  float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
-  for (int i = 0; i < n; i++) {
+  float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, inv[12];
+  for (int i = 0, j = n - 1; i < n; j = i++) {
     x0 = fminf(x0, q[i].x); x1 = fmaxf(x1, q[i].x);
     y0 = fminf(y0, q[i].y); y1 = fmaxf(y1, q[i].y);
+    float dx = q[j].x - q[i].x, dy = q[j].y - q[i].y;
+    inv[i] = 1 / (dx * dx + dy * dy + 1e-3f);
   }
-  for (int y = (int)fmaxf(0, y0 - glow); y <= (int)fminf(N - 1, y1 + glow); y++)
-    for (int x = (int)fmaxf(0, x0 - glow); x <= (int)fminf(N - 1, x1 + glow); x++) {
-      float best = 1e9f;
-      bool in = false;
+  int ax = (int)fmaxf(0, x0 - glow), bx = (int)fminf(N - 2, x1 + glow), ay = (int)fmaxf(0, y0 - glow), by = (int)fminf(N - 2, y1 + glow);
+  float g2 = glow * glow, ig = 1 / g2;
+  for (int y = ay; y <= by; y += 2)                          // 번짐은 흐리니 2×2 칸마다 한 번만 잰다
+    for (int x = ax; x <= bx; x += 2) {
+      float best = g2;
       for (int i = 0, j = n - 1; i < n; j = i++) {
-        float dx = q[j].x - q[i].x, dy = q[j].y - q[i].y, px = x - q[i].x, py = y - q[i].y;
-        float t = (px * dx + py * dy) / (dx * dx + dy * dy + 1e-3f);
+        float dx = q[j].x - q[i].x, dy = q[j].y - q[i].y, px = x + .5f - q[i].x, py = y + .5f - q[i].y;
+        float t = (px * dx + py * dy) * inv[i];
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         float ex = px - dx * t, ey = py - dy * t, d = ex * ex + ey * ey;
         if (d < best) best = d;
-        if ((q[i].y > y) != (q[j].y > y) && px < dx * py / dy) in = !in;
       }
-      float d = sqrtf(best);
-      if (in) add(light, x, y, (int)(v * (d < 1 ? .75f + .25f * d : 1)));
-      else if (d < glow) {
-        float g = 1 - d / glow;
-        add(light, x, y, (int)(d < 1 ? v * (1 - d * .5f) : v * .5f * g * g * g));
-      }
+      if (best >= g2) continue;
+      float g = 1 - best * ig;
+      int w = (int)(v * .42f * g * g * g);
+      most(light, x, y, w); most(light, x + 1, y, w); most(light, x, y + 1, w); most(light, x + 1, y + 1, w);
     }
+  for (int y = (int)fmaxf(0, y0); y <= (int)fminf(N - 1, y1); y++) {
+    float cross[12];
+    int k = 0;
+    for (int i = 0, j = n - 1; i < n; j = i++)
+      if ((q[i].y > y) != (q[j].y > y)) {
+        float x = q[i].x + (q[j].x - q[i].x) * (y - q[i].y) / (q[j].y - q[i].y);
+        int m = k++;
+        while (m && cross[m - 1] > x) { cross[m] = cross[m - 1]; m--; }
+        cross[m] = x;
+      }
+    for (int i = 0; i + 1 < k; i += 2)
+      for (int x = (int)fmaxf(0, cross[i] + 1); x <= (int)fminf(N - 1, cross[i + 1]); x++) most(light, x, y, (int)v);
+  }
+  for (int i = 0, j = n - 1; i < n; j = i++) line(light, q[i], q[j], v * .45f);
 }
 
 // ── 눈: 점 10개를 표정 사이에서 부드럽게 옮긴다 (안쪽 끝 → 위 → 바깥 끝 → 아래) ──
@@ -553,6 +570,7 @@ static void paint(uint16_t *out) {
                                    {{0, 0, 0}, {92, 46, 0}, {255, 172, 40}, {255, 250, 224}},
                                    {{0, 0, 0}, {96, 8, 4}, {255, 70, 48}, {255, 232, 224}}};
   static uint8_t b[256][3], l[256][3];
+  static uint32_t pb[256], pl[256];                          // 빨강, 초록, 파랑을 10비트씩 묶어 한 번에 더한다
   float cb[4][3], cl[4][3];
   for (int i = 0; i < 4; i++)
     for (int k = 0; k < 3; k++) {
@@ -563,14 +581,23 @@ static void paint(uint16_t *out) {
     }
   ramp(cb, b);
   ramp(cl, l);
-  for (int i = 0; i < N * N; i++) {
-    unsigned x = body[i], y = light[i];
-    if (!(x | y)) { out[i] = 0; continue; }
-    unsigned r = b[x][0] + l[y][0], g = b[x][1] + l[y][1], u = b[x][2] + l[y][2];
-    if (r > 255) r = 255;
-    if (g > 255) g = 255;
-    if (u > 255) u = 255;
-    out[i] = (r >> 3) << 11 | (g >> 2) << 5 | u >> 3;
+  for (int i = 0; i < 256; i++) {
+    pb[i] = b[i][0] << 20 | b[i][1] << 10 | b[i][2];
+    pl[i] = l[i][0] << 20 | l[i][1] << 10 | l[i][2];
+  }
+  const uint32_t *bw = (const uint32_t *)body, *lw = (const uint32_t *)light;
+  for (int i = 0; i < N * N; i += 4, out += 4) {
+    if (!(*bw | *lw)) {                                      // 빈 곳이 많아 네 점씩 건너뛴다
+      ((uint32_t *)out)[0] = ((uint32_t *)out)[1] = 0;
+      bw++; lw++;
+      continue;
+    }
+    uint32_t x = *bw++, y = *lw++;
+    for (int k = 0; k < 4; k++, x >>= 8, y >>= 8) {
+      uint32_t c = pb[x & 255] + pl[y & 255], over = c & 0x10040100;
+      c |= over - (over >> 8);                               // 255 를 넘은 색은 255 로
+      out[k] = (c >> 12 & 0xF800) | (c >> 7 & 0x07E0) | (c >> 3 & 0x1F);
+    }
   }
 }
 

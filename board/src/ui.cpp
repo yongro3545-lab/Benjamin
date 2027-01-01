@@ -15,13 +15,14 @@ static const uint32_t DIM_AFTER = 60000, SLEEP_AFTER = 120000, OFF_AFTER = 90000
 static Arduino_CO5300 *panel;
 static lv_obj_t *face, *dot, *clk, *title, *body, *bigClock, *dateText, *btn[3];
 static lv_image_dsc_t picture;
-static uint16_t *pixels;
+static uint16_t *pixels[2];                                  // 한 장을 보이는 동안 다른 장을 그린다
 static Shown now_;
 static bool online = false;
 static int bright = 200;
 static uint32_t lastActive = 0, askedAt = 0;
 static float scale = 1, centerY = 228;                       // 얼굴의 크기와 자리는 미끄러지듯 바뀐다
-static uint32_t drawMs = 0, frames = 0;
+static volatile uint32_t drawMs = 0;
+static uint32_t frames = 0;
 
 static bool is(const char *s) { return !strcmp(now_.status, s); }
 static bool asking() { return online && now_.id[0]; }
@@ -88,7 +89,6 @@ static void refresh() {
   lv_obj_set_flag(btn[0], LV_OBJ_FLAG_HIDDEN, !ask);
   lv_obj_set_flag(btn[1], LV_OBJ_FLAG_HIDDEN, !ask);
   lv_obj_set_flag(btn[2], LV_OBJ_FLAG_HIDDEN, ask || !busy);
-  faceMood(moodNow(), millis());
 }
 
 void uiShow(const Shown &s) {
@@ -226,15 +226,15 @@ void uiBegin(int cs) {
   lv_obj_set_style_bg_color(s, lv_color_black(), 0);
   lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
   size_t room = FACE_N * FACE_N * 2;
-  pixels = (uint16_t *)heap_caps_aligned_alloc(16, room, MALLOC_CAP_SPIRAM);
-  if (pixels && faceBegin()) {
-    memset(pixels, 0, room);
+  for (auto &p : pixels)
+    if ((p = (uint16_t *)heap_caps_aligned_alloc(16, room, MALLOC_CAP_SPIRAM))) memset(p, 0, room);
+  if (pixels[0] && pixels[1] && faceBegin()) {
     picture.header.magic = LV_IMAGE_HEADER_MAGIC;
     picture.header.cf = LV_COLOR_FORMAT_RGB565;
     picture.header.w = picture.header.h = FACE_N;
     picture.header.stride = FACE_N * 2;
     picture.data_size = room;
-    picture.data = (const uint8_t *)pixels;
+    picture.data = (const uint8_t *)pixels[0];
     face = lv_image_create(s);
     lv_image_set_src(face, &picture);
     lv_obj_add_flag(face, LV_OBJ_FLAG_CLICKABLE);            // 얼굴을 누르면 이름을 부르지 않아도 듣는다
@@ -260,32 +260,72 @@ void uiBegin(int cs) {
   refresh();
 }
 
+// 얼굴은 다른 코어에서 그린다. 주문(order)을 넣으면 그려서 ready 를 세운다
+static struct { uint16_t *out; uint32_t now; float scale; Mood mood; } order;
+static volatile bool ready = false;
+
+static void drawOne() {
+  uint32_t began = millis();
+  faceMood(order.mood, order.now);
+  faceDraw(order.out, order.now, order.scale);
+  drawMs = millis() - began;
+  ready = true;
+}
+
+#ifdef ARDUINO
+static TaskHandle_t painter;
+static void paintTask(void *) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    drawOne();
+  }
+}
+static void ask() {
+  if (!painter) xTaskCreatePinnedToCore(paintTask, "face", 8192, nullptr, 1, &painter, 0);
+  xTaskNotifyGive(painter);
+}
+#else
+static void ask() { drawOne(); }
+#endif
+
 static void animate(uint32_t now) {
   static uint32_t last = 0;
-  uint32_t gap = bright < 200 ? 80 : 33;                     // 어두울 때는 덜 그려 열을 줄인다
-  if (!face || !bright || now - last < gap) return;
-  float dt = (now - last) / 1000.0f, size, y;
+  static int back = 1;
+  static bool busy = false;
+  static float y = 228;
+  if (!face) return;
+  if (busy && ready) {
+    busy = ready = false;
+    picture.data = (const uint8_t *)pixels[back];
+    back ^= 1;
+    lv_obj_set_pos(face, (LCD_W - FACE_N) / 2, (int)(y - FACE_N / 2));
+    lv_obj_invalidate(face);
+    frames++;
+  }
+  uint32_t gap = bright < 200 ? 80 : 30;                     // 어두울 때는 덜 그려 열을 줄인다
+  if (busy || !bright || now - last < gap) return;
+  float dt = (now - last) / 1000.0f, size, to;
   last = now;
-  layout(&size, &y);
+  layout(&size, &to);
   float k = dt > .3f ? 1 : 1 - expf(-dt * 8);
   scale += (size - scale) * k;
-  centerY += (y - centerY) * k;
-  faceMood(moodNow(), now);
-  uint32_t began = millis();
-  faceDraw(pixels, now, scale);
-  drawMs += millis() - began;
-  frames++;
-  lv_obj_set_pos(face, (LCD_W - FACE_N) / 2, (int)(centerY - FACE_N / 2));
-  lv_obj_invalidate(face);
+  centerY += (to - centerY) * k;
+  y = centerY;
+  order.out = pixels[back];
+  order.now = now;
+  order.scale = scale;
+  order.mood = moodNow();
+  busy = true;
+  ask();
 }
 
 int uiSpeed(int *ms) {                                       // 지난번 물은 뒤로 1초에 그린 장수
   static uint32_t last = 0;
   uint32_t now = millis(), span = now - last;
   int fps = span ? frames * 1000 / span : 0;
-  *ms = frames ? drawMs / frames : 0;
+  *ms = drawMs;
   last = now;
-  frames = drawMs = 0;
+  frames = 0;
   return fps;
 }
 

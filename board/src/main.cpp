@@ -5,6 +5,7 @@
 #include <ArduinoJson.h>
 #include <Wire.h>
 #include "app.h"
+#include "face.h"
 
 static const uint32_t LOST_AFTER = 9000;
 static char line[2048];
@@ -79,6 +80,7 @@ static void onLine() {
     r["t"] = "pong";
     r["fps"] = uiSpeed(&ms);
     r["ms"] = ms;
+    r["fast"] = faceFast;
     sendLine(r);
   }
 }
