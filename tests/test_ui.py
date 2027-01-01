@@ -49,6 +49,50 @@ class Test(unittest.TestCase):
         self.w.move(0, 0)
         self.run_for(.1)
 
+    def test_dead_ear_is_revived(self):
+        """귀가 죽거나 멎으면 스스로 다시 켠다"""
+        made, w = [], self.w
+
+        class Fake:
+            running, blocks, beat, dictate, engine = True, 0, 0, False, None
+
+            def __init__(s, *a):
+                s.live = False
+                made.append(s)
+
+            def start(s):
+                s.live = True
+
+            def is_alive(s):
+                return s.live
+        real = holo.Ear, holo.Ear.ready, holo.Precise, holo.guard.note
+        Fake.ready = staticmethod(lambda f: True)
+        holo.Ear, holo.Precise, holo.guard.note = Fake, lambda *a: holo.types.SimpleNamespace(on=True, warm=lambda: None, rest=lambda: None, lock=None), lambda *a: None
+        self.addCleanup(lambda: (setattr(holo, "Ear", real[0]), setattr(holo, "Precise", real[2]), setattr(holo.guard, "note", real[3])))
+        w.ear = None
+        w.set_ear(True, False)
+        first = w.ear
+        first.dictate, now = True, 1000.0
+        w.ear_check = 0
+        w.watch_ear(now)
+        self.assertIs(w.ear, first)
+        first.live = False
+        w.watch_ear(now + 6)
+        self.assertTrue(w.ear is not first and w.ear.live and w.ear.dictate and w.ear.precise is first.precise and not first.running)
+        second, now = w.ear, now + 100
+        for i in range(40):                            # 살아 있지만 꼼짝하지 않는다
+            w.watch_ear(now + 6 * i)
+        self.assertIsNot(w.ear, second)
+        third, count = w.ear, len(made)
+        for i in range(40):
+            third.beat += 1
+            w.watch_ear(now + 1000 + 6 * i)
+        self.assertEqual(len(made), count)
+        third.live = False                             # 키를 누르면 기다리지 않고 바로 다시 켠다
+        w.hold_key("down")
+        self.assertEqual(len(made), count + 1)
+        w.ear = None
+
     def tearDown(self):
         self.w.timer.stop()
         self.w.shutdown()

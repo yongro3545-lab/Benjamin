@@ -7,12 +7,14 @@ import re
 import tempfile
 import threading
 import time
+import traceback
 import wave
 from concurrent.futures import Future
 from pathlib import Path
 
 import numpy as np
 
+import guard
 import mic
 from myvoice import MyVoice
 
@@ -128,7 +130,7 @@ def roomy(need=5):
     m = Mem()
     m.n = ctypes.sizeof(Mem)
     ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
-    return m.v1 > need * 2**30
+    return min(m.v1, m.v3) > need * 2**30      # v3: 가상 메모리까지 합쳐 더 쓸 수 있는 양. 램이 남아도 이것이 바닥나면 할당에 실패한다
 
 
 DONE = re.compile(r"(줘|주세요|주십시오|요|죠|지|까|니|냐|나|다|라|자|어|아|해|야|봐|래|네|군|돼|함|됨|임|음|할게|볼게|줄게|끝|이상)$")
@@ -253,6 +255,7 @@ class Ear(threading.Thread):
         self.hold, self.pause = False, .9              # hold: 지시를 기다리는 중. 잠깐 쉬어도 말이 끝날 때까지 이어 붙인다 (말끝 0.6초 + pause)
         self.parts, self.words, self.kind, self.quiet, self.hearing = [], [], "", 0.0, False
         self.early, self.cut = [], 0                   # 정밀 귀가 미리 듣는 조각들, 누르고 말할 때 어디까지 넘겼는지
+        self.beat, self.broken = 0, 0                  # beat: 살아 있다는 표시(돌 때마다 는다), broken: 오류에서 되살아난 횟수
         self.pressed = None                            # 키를 누르고 있는 동안의 소리. 누르지 않으면 None
         self.release_at = 0.0
         self.level, self.loudest, self.blocks, self.testing, self.test_heard = 0.0, 0.0, 0, False, []
@@ -503,8 +506,9 @@ class Ear(threading.Thread):
         except Exception as e:
             self.emit("ear", f"호출 기능을 켜지 못했습니다: {type(e).__name__} {e}", None)
             return
-        silent_told = False
+        silent_told, zeros = False, 0                  # zeros: 완전한 무음이 이어진 조각 수. 마이크를 다시 열어도 이어서 센다
         while self.running:
+            self.beat += 1
             if not self.wanted():
                 time.sleep(.05)
                 continue
@@ -512,13 +516,20 @@ class Ear(threading.Thread):
             self.reopen, self.blocks, self.loudest = False, 0, 0.0
             try:
                 with self.stream(sd, q):
-                    self.emit("ear", "ready", None)
+                    if not silent_told:
+                        self.emit("ear", "ready", None)
                     while self.running and self.wanted() and not self.reopen:
-                        self.feed(*q.get(timeout=3))
-                        if self.blocks == RATE // 512 * 20 and self.loudest == 0:      # 20초 동안 완전한 무음: 권한이나 장치 문제
+                        self.beat += 1
+                        block, at = q.get(timeout=3)
+                        zeros = 0 if block.any() else zeros + 1
+                        self.feed(block, at)
+                        sec = RATE // 512
+                        if zeros == sec * 60 or zeros and zeros % (sec * 300) == 0:      # 절전이나 장치가 바뀐 뒤 소리 없이 열려만 있는 마이크: 조용히 다시 연다
+                            self.reopen = True
+                        if (self.blocks == sec * 20 and self.loudest == 0 or zeros == sec * 120) and not silent_told:      # 완전한 무음: 권한이나 장치 문제
                             self.emit("ear", "마이크에서 소리가 전혀 들어오지 않습니다. '마이크 점검'을 열어 주세요", None)
                             silent_told = True
-                        elif silent_told and self.loudest:
+                        elif silent_told and not zeros:
                             self.emit("ear", "ready", None)
                             silent_told = False
             except (queue.Empty, sd.PortAudioError, OSError, ValueError):
@@ -526,9 +537,31 @@ class Ear(threading.Thread):
                     self.emit("ear", "마이크를 열지 못했습니다. '마이크 점검'에서 다른 마이크를 골라 주세요", None)
                     mic.refresh()
                     time.sleep(3)
-            self.finish()
-            self.vad.reset()
+            except Exception as e:                     # 메모리 부족 같은 오류로 귀가 영영 멎지 않게, 담아 둔 것을 비우고 다시 듣는다
+                self.recover(e)
+                time.sleep(3)
+            try:
+                self.finish()
+                self.vad.reset()
+            except Exception as e:
+                self.recover(e)
             self.past, self.first, self.hearing = np.zeros(0, np.float32), 0, False
+
+    def recover(self, e):
+        short, held = isinstance(e, MemoryError) or "alloc" in str(e).lower(), self.pressed is not None
+        self.broken += 1
+        if self.broken <= 5 or self.broken % 100 == 0:
+            guard.note("듣다가 오류, 다시 듣기", "".join(traceback.format_exception(type(e), e, e.__traceback__)))
+        self.past, self.first, self.pressed, self.release_at = np.zeros(0, np.float32), 0, None, 0.0
+        self.parts, self.words, self.early, self.kind, self.cut, self.hold, self.listen_until = [], [], [], "", 0, False, 0.0
+        if self.precise:
+            self.precise.plan = None
+            if short and self.precise.lock.acquire(blocking=False):      # 가장 큰 덩어리를 내려놓는다. 부르면 다시 올린다
+                self.precise.engine = None
+                self.precise.lock.release()
+        self.emit("ear", "PC의 메모리가 모자라 잠시 듣지 못했습니다. 쓰지 않는 프로그램을 닫아 주세요" if short else "듣는 중에 오류가 나서 다시 듣고 있습니다", None)
+        if held:
+            self.emit("held", "", None)
 
     def wanted(self):
         return not self.on_demand or self.testing or self.pressed is not None or time.monotonic() < self.listen_until
