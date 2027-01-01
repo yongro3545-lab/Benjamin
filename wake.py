@@ -148,6 +148,44 @@ def unfinished(text):
     return bool(t) and (bool(MORE.search(t)) or bool(HANG.search(t)) and not NOUN.search(t) and not ENDED.search(t))
 
 
+CLOSED = re.compile(r"(줘|줘요|주세요|주십시오|줄래|줄래요|까요|나요|가요|뭐야|언제야|얼마야|어때|어때요|합시다|해봐|하자|봐줘|부탁해)$")
+DONE_SURE = r"(?:done|dun|ton|don|던|떤|뎐|턴)"        # "Done"을 따로 말했을 때 적히는 모양 (목소리 5개로 확인)
+DONE_MAYBE = r"(?:던|떤|뎐|턴|돈|단|댄|덴|딴|짠)"      # 앞말에 붙여 말했을 때. 맺은 말이나 아는 지시 뒤에서만 받는다
+DONE_KO = r"(?:끝|이상|이상이야|이상입니다|여기까지|말 ?끝났어)"
+
+
+def done_word(text, before="", is_job=lambda t: False):
+    """지시를 마친다는 끝말 "Done"을 떼어 낸다: (남은 말, 끝말을 했는지). before: 앞서 들은 말. 따로 말한 "끝", "이상"은 앞말이 있을 때만 끝말로 본다"""
+    t = " ".join(clean(text).split())
+    if re.fullmatch(DONE_SURE, t) or before and re.fullmatch(DONE_KO, t):
+        return "", True
+    if before and re.fullmatch(DONE_MAYBE, t) and (CLOSED.search(plain_text(before)) or is_job(before)):
+        return "", True
+    if m := re.fullmatch(r"(.*[^a-z])(?:done|dun)", t) or re.fullmatch(r"(.+) 던", t):
+        return m[1].strip(), True
+    if m := re.fullmatch(r"(.*[어아해려켜워여]) ?주던", t):      # "만들어 줘, 던"이 이어지면 이렇게 적힌다
+        return m[1] + "줘", True
+    if m := re.fullmatch(rf"(.+?) ?{DONE_MAYBE}", t):
+        follows = re.search(r"(줘|주세요|메모|추가|입력|검색) ?\S", m[1])      # "메모해 줘 보낼 돈"의 돈은 적을 내용이다
+        if CLOSED.search(plain_text(m[1])) or is_job(m[1]) and not follows:
+            return m[1].strip(), True
+    return text, False
+
+
+STOPS = r"(?:멈춰|멈쳐|멈|그만|스톱|스탑|조용)"
+
+
+def barged(text, names, own=""):
+    """자비스가 말하는 소리에 섞여 들린 "벤자민, 멈춰"인지. own: 지금 자비스가 읽는 글"""
+    t, own = plain_text(text), plain_text(own)
+    if any(w in own for w in map(plain_text, names)) and re.search(STOPS, own):
+        return False                                   # 스스로 "벤자민, 멈춰"를 읽고 있다
+    for m in re.finditer(STOPS, t):
+        if any(similar(t[max(0, m.start() - n):m.start()], name) >= .7 for name in names for n in (2, 3, 4)):
+            return True
+    return not re.search(STOPS, own) and bool(re.search(r"(?:멈춰|그만해?|스톱|조용히해)(?:줘|주세요)?$", t))
+
+
 def pieces(x, most=12, least=6):
     """most 초가 넘는 소리를 least~most 초 사이의 가장 조용한 곳에서 나눈다"""
     out = []
@@ -256,6 +294,8 @@ class Ear(threading.Thread):
         self.parts, self.words, self.kind, self.quiet, self.hearing = [], [], "", 0.0, False
         self.early, self.cut = [], 0                   # 정밀 귀가 미리 듣는 조각들, 누르고 말할 때 어디까지 넘겼는지
         self.beat, self.broken = 0, 0                  # beat: 살아 있다는 표시(돌 때마다 는다), broken: 오류에서 되살아난 횟수
+        self.over = False                              # "Done"이라고 해서 더 기다리지 않는다
+        self.own, self.echoes, self.echo_at = "", collections.deque(maxlen=2 * RATE // 512), 0.0      # 자비스가 지금 읽는 글, 그동안 들어온 소리 2초
         self.pressed = None                            # 키를 누르고 있는 동안의 소리. 누르지 않으면 None
         self.release_at = 0.0
         self.level, self.loudest, self.blocks, self.testing, self.test_heard = 0.0, 0.0, 0, False, []
@@ -307,7 +347,10 @@ class Ear(threading.Thread):
             self.finish()
             self.vad.reset()
             self.past, self.first, self.hearing = np.zeros(0, np.float32), 0, False
+            if self.own:
+                self.overhear(block, now)
             return
+        self.echoes.clear()
         self.vad.accept_waveform(np.tanh(block * 5))   # 작은 소리도 말소리로 알아채게 키운다 (판별에만 쓴다)
         self.past = np.concatenate([self.past, block])
         if len(self.past) > RATE * 24:
@@ -326,7 +369,7 @@ class Ear(threading.Thread):
             if self.parts and not text:
                 continue
             if self.dictate:
-                if re.fullmatch(r"(벤자민)?받아쓰기(를)?(끝|그만|종료|멈춰|완료)(내|해|내줘|해줘)?", plain_text(text)):
+                if re.fullmatch(r"(벤자민)?받아쓰기(를)?(끝|그만|종료|멈춰|완료)(내|해|내줘|해줘)?|done|던", plain_text(text)):
                     self.emit("dictate_end", "", None)
                 elif text:
                     self.emit("dictate", text, self.save(seg))
@@ -386,7 +429,7 @@ class Ear(threading.Thread):
         """키를 눌렀다. 누르기 직전 0.4초부터 담아 첫소리가 잘리지 않게 한다"""
         before = self.past[-int(RATE * .4):] if time.monotonic() >= self.mute_until else np.zeros(0, np.float32)
         self.parts, self.words, self.kind, self.release_at = [], [], "", 0.0
-        self.pressed, self.early, self.cut = [before], [], 0
+        self.pressed, self.early, self.cut, self.over = [before], [], 0, False
 
     def hold_up(self, keep=True):
         """키를 뗐다. 말끝이 잘리지 않게 0.2초 더 듣는다"""
@@ -427,16 +470,37 @@ class Ear(threading.Thread):
         self.early = []
         self.emit("held", text, self.save(x) if text else None)
 
+    def overhear(self, block, now):
+        """자비스가 말하는 동안에는 "벤자민, 멈춰"만 알아듣는다. 들은 글은 남기지 않는다"""
+        self.echoes.append(block)
+        if now < self.echo_at or len(self.echoes) < RATE // 512:
+            return
+        x, began = np.concatenate(self.echoes), time.monotonic()
+        peak = float(np.abs(x).max())
+        if peak >= .004 and barged(self.text(x * min(20.0, .3 / peak)), self.names, self.own):
+            self.own = ""
+            self.echoes.clear()
+            self.emit("barge", "", None)
+        self.echo_at = now + max(.45, (time.monotonic() - began) * 4)      # 느린 PC 에서는 드물게 확인한다
+
     def gather(self, kind, text, seg, now):
         """말이 끝날 때까지 모은다"""
         if not self.parts:
             self.early = []
         self.kind = self.kind or kind
+        before = " ".join(self.words)
+        text, self.over = done_word(text, "" if unfinished(before) else before, self.is_job)
+        if self.over and not text:                     # 끝말만 따로 했다: 그 소리는 지시에 넣지 않는다
+            self.parts = self.parts or [seg, np.zeros(RATE // 5, np.float32)]
+            self.finish()
+            return
         self.parts += [seg, np.zeros(RATE // 5, np.float32)]
         self.words.append(text)
         self.early.append(self.precise.ahead(seg) if self.sharp() and not self.is_job(" ".join(self.words)) else seg)
         self.quiet, self.near = now, -99.0
         self.emit("hearing", " ".join(self.words), None)
+        if self.over:
+            self.finish()
 
     def wait_end(self, now):
         talking = self.vad.is_speech_detected()
@@ -454,12 +518,13 @@ class Ear(threading.Thread):
 
     def finish(self):
         if self.parts:
-            kind, text, seg = self.kind, " ".join(self.words), np.concatenate(self.parts[:-1])
+            kind, text, seg, over = self.kind, " ".join(self.words), np.concatenate(self.parts[:-1]), self.over
             if self.sharp() and not self.is_job(text):
                 self.precise.plan = len(seg), [self.precise.ahead(e) if isinstance(e, np.ndarray) else e for e in self.early]
             self.early = []
             self.parts, self.words, self.kind, self.listen_until, self.hold = [], [], "", 0.0, False
-            self.emit(kind, text, self.save(seg))
+            self.over = False
+            self.emit(kind, f"{text} done".strip() if over else text, self.save(seg))
 
     def name_then_job(self, text):
         """이름은 뭉개졌어도 바로 뒤가 분명한 지시면 부른 것으로 본다: '감자민 오늘 일정 알려줘'"""

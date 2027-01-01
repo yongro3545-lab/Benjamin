@@ -72,6 +72,26 @@ class Listening(unittest.TestCase):
     def test_unfinished_waits_longer(self):
         self.assertEqual(self.hear(("벤자민", 1.0), ("프로그램이 잘 열리긴 하는데", 2.3), ("작업이 안 돼", 4))[1:], [("command", "프로그램이 잘 열리긴 하는데 작업이 안 돼")])
 
+    def test_done_does_not_wait(self):
+        self.assertEqual(self.hear(("벤자민", 1.0), ("이번 달 실적을 표로", .8), ("던", .7))[1:], [("command", "이번 달 실적을 표로 done")])
+        self.assertEqual(self.hear(("벤자민 실적 표를 만들어줘던", .7)), [("called", "실적 표를 만들어줘 done")])
+        self.assertEqual(self.hear(("벤자민", 1.0), ("던", .7))[1:], [("command", "done")])
+        self.assertEqual(self.hear(("벤자민", 1.0), ("이번 달 나간", .8), ("돈", 4))[1:], [("command", "이번 달 나간 돈")])
+
+    def test_stop_while_he_speaks(self):
+        """말하는 동안에는 멈추라는 말만 듣고, 한 번만 알린다"""
+        for own, said, want in (("오늘은 맑습니다.", "오늘은벤자민 멈춰", 1), ("오늘은 맑습니다.", "오늘은 맑습니다", 0), ("", "벤자민 멈춰", 0)):
+            got, asked = [], []
+            ear = wake.Ear("x", ["벤자민"], lambda k, t, w: got.append(k))
+            ear.vad, ear.text = Vad(), lambda seg: asked.append(len(seg)) or said
+            ear.mute_until, ear.own, now = 110.0, own, 100.0
+            for _ in range(int(4 / BLOCK)):
+                now += BLOCK
+                ear.feed(np.full(512, .2, np.float32), now)
+            self.assertEqual(got, ["barge"] * want)
+            self.assertLess(len(asked), 9)
+            self.assertLessEqual(max(asked, default=0), 2 * wake.RATE)
+
     def test_known_job_is_quick(self):
         self.assertEqual(self.hear(("벤자민 오늘 일정 알려줘", .7), jobs=["오늘 일정 알려줘"]), [("called", "오늘 일정 알려줘")])
 

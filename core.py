@@ -122,7 +122,7 @@ def careful_step(step, said):
     """AI 가 정한 일 중 먼저 승인받을 것. 검색은 사용자가 말한 낱말만 쓸 때 바로 한다"""
     d = pcdo.parse(step)
     if d:
-        return d.ask or d.kind in ("type", "close", "shot") or d.kind == "keys" and d.label in ("저장", "붙여 넣기", "잘라 내기", "엔터", "한 글자 지우기", "탭 닫기", "되돌리기")
+        return d.ask or d.kind in ("type", "close", "shot", "click") or d.kind == "keys" and d.label in ("저장", "붙여 넣기", "잘라 내기", "엔터", "한 글자 지우기", "탭 닫기", "되돌리기")
     if "검색" in step:
         flat = said.replace(" ", "")
         return any(w not in flat for w in re.sub(r"(을|를)?\s*(인터넷|구글)?(에서)?\s*검색.*", "", step).split())

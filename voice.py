@@ -84,7 +84,7 @@ class Voice:
     def __init__(self, folder, name="M2"):
         self.folder, self.name = Path(folder), name if name in VOICES else "M2"
         self.speaking, self.level, self.position, self.error = False, 0.0, 0, ""
-        self.turn, self.jobs, self.tts = 0, queue.Queue(), None
+        self.turn, self.jobs, self.tts, self.saying = 0, queue.Queue(), None, ""      # saying: 지금 읽는 글
         threading.Thread(target=self.run, daemon=True).start()
 
     @staticmethod
@@ -93,7 +93,7 @@ class Voice:
 
     def say(self, text, name=None):
         self.turn += 1
-        self.speaking, self.position = True, 0
+        self.speaking, self.position, self.saying = True, 0, text
         self.jobs.put((self.turn, text, name or self.name))
 
     def chime(self):
