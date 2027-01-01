@@ -391,6 +391,75 @@ class Test(unittest.TestCase):
         self.assertIsNone(w.partial)
         self.assertIn("어제 내가 만든 보고서를 표로 바꿔서 설명해 줘", ran[0])
 
+    def test_done_runs_at_once(self):
+        """끝에 "Done"이라고 하면 덜 맺은 말도 기다리지 않고, 끝말은 지시에 넣지 않는다"""
+        w, ran, said = self.hearing()
+        heard = []
+        w.decide = lambda texts, sound=None: heard.append(texts[-1])
+        wav = lambda: holo.Ear.save(np.random.default_rng(1).normal(0, .1, 16000).astype(np.float32))
+        w.spoken_command("어제 내가 만든 보고서를 done", wav())
+        self.until(lambda: heard)
+        self.assertEqual((heard, w.partial), (["어제 내가 만든 보고서를"], None))
+        heard.clear()
+        self.until(lambda: not w.core.busy.locked())
+        w.spoken_command("어제 내가 만든 보고서를", wav())                # 먼저 듣다 만 말도 Done 한마디로 마친다
+        self.assertEqual(heard, [])
+        w.spoken_command("done", wav())
+        self.until(lambda: heard)
+        self.assertEqual((heard, w.partial), (["어제 내가 만든 보고서를"], None))
+        self.until(lambda: not w.core.busy.locked())
+        del w.decide
+        w.over = "실적을 표로 만들어줘"                             # 정밀 귀가 끝말까지 적은 것도 뗀다
+        w.decide(["실적을 표로 만들어 줘 던.", "실적을 표로 만들어줘"], None)
+        self.assertEqual(ran, ["실적을 표로 만들어 줘"])
+
+    def test_done_is_not_an_answer_or_approval(self):
+        w, ran, said = self.hearing()
+        w.asking = ("메모 읽어 줘", ["메모"], None)
+        w.spoken_command("done", None)
+        self.assertTrue(w.asking and w.waiting and not ran)
+        answers, w.asking = [], None
+        w.core.answer_confirm = lambda cid, ok: answers.append(ok)
+        w.confirm = 7
+        w.called("done", None)
+        w.called("승인 done", None)
+        self.assertEqual((answers, w.confirm), ([], 7))
+        w.confirm = None
+
+    def test_stop_while_speaking(self):
+        w = self.w
+        stopped = []
+        w.voice = type("V", (), {"say": lambda s, t: None, "speaking": True, "stop": lambda s: stopped.append(1) or setattr(s, "speaking", False), "error": "", "level": 0, "position": 0, "saying": "오늘은 맑습니다."})()
+        w.ear = holo.types.SimpleNamespace(mute_until=0, own="", hold=False, listen_until=0, hearing=False)
+        w.queue = ["다음 일"]
+        w.follow_voice(5.0)
+        self.assertEqual(w.ear.own, "오늘은 맑습니다.")
+        w.on_ear("barge", "", None)
+        w.follow_voice(6.0)
+        self.assertEqual((stopped, w.queue, w.ear.own), ([1], [], ""))
+        w.on_ear("barge", "", None)                                # 이미 조용하면 아무 일도 하지 않는다
+        self.assertEqual(stopped, [1])
+        w.ear = w.voice = None
+
+    def test_press_button_by_name(self):
+        """위험한 버튼은 승인해야 누르고, 승인하지 않으면 누르지 않는다"""
+        w, real, pressed = self.w, (holo.buttons.look, holo.buttons.press), []
+        self.addCleanup(lambda: (setattr(holo.buttons, "look", real[0]), setattr(holo.buttons, "press", real[1])))
+        why = {"확인": "", "보내기": "되돌리기 어려울 수 있는 버튼입니다."}
+        holo.buttons.look = lambda name, kind: (1, "시험 창", holo.buttons.Item(name, "버튼", 0), why[name])
+        holo.buttons.press = lambda h, item: pressed.append(item.name)
+        w.command("확인 버튼 눌러 줘")
+        self.until(lambda: pressed and not w.core.busy.locked())
+        for ok, want in ((False, ["확인"]), (True, ["확인", "보내기"])):
+            w.command("보내기 버튼 눌러 줘")
+            self.until(lambda: w.confirm)
+            self.assertEqual(pressed, ["확인"])
+            w.answer(ok)
+            self.until(lambda: not w.core.busy.locked())
+            self.run_for(.05)
+            self.assertEqual(pressed, want)
+        self.assertEqual(self.did, [])
+
     def test_unfinished_words_are_handled_after_silence(self):
         w, ran, said = self.hearing()
         got = []

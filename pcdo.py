@@ -66,6 +66,8 @@ SETTINGS = {"와이파이": "network-wifi", "무선": "network-wifi", "네트워
 FOLDERS = {"다운로드": "shell:Downloads", "문서": "shell:Personal", "내문서": "shell:Personal", "바탕화면": "shell:Desktop", "사진": "shell:My Pictures", "동영상": "shell:My Video", "음악": "shell:My Music", "내컴퓨터": "shell:MyComputerFolder", "내피씨": "shell:MyComputerFolder", "휴지통": "shell:RecycleBinFolder"}
 TOOLS = {"제어판": "control.exe", "장치관리자": "devmgmt.msc", "캡처도구": "snippingtool.exe", "그림판": "mspaint.exe", "작업관리자": "taskmgr.exe"}
 
+CLICK = re.compile(r"(?:화면(?:에|에서)|여기서)?(?:있는)?([^\W_]{1,16}?)(?:이라는|라는|이라고|라고)?(?:쓰인|적힌|된|써있는|적혀있는)?(버튼|단추|링크|탭|메뉴)?" + O + r"(?:눌러|클릭해?)" + E)      # 버튼 이름. 누르는 일은 buttons.py
+
 # AI 에게 알려 주는 말. 여기에 없는 일은 시킬 수 없다
 MENU = """엑셀 열어 줘 (시작 메뉴에 있는 프로그램 이름) / 크롬 앞으로 가져와 줘 / 엑셀 창 최대화해 줘 / 엑셀 창 최소화해 줘 / 엑셀 왼쪽에 붙여 줘 / 크롬 오른쪽에 붙여 줘 / 크롬 창 닫아 줘 / 창 다 내려 줘
 다운로드 폴더 열어 줘 (문서, 바탕화면, 사진) / 보고서 파일 찾아 줘 / EP 열어 줘 / 환율 검색해 줘 / 블루투스 설정 열어 줘 (와이파이, 디스플레이, 소리, 프린터, 전원) / 제어판 열어 줘
@@ -129,6 +131,8 @@ def parse(text):
     if m := re.fullmatch(r"(?:컴퓨터|피씨|pc|노트북|윈도우)" + O + r"(꺼|종료해?|끄기|다시시작해?|재시작해?|재부팅해?|껐다켜|절전(?:모드)?(?:로)?(?:해|바꿔|들어가)?|재워)" + E, t):
         way = "절전" if re.match("절전|재워", m[1]) else "다시 시작" if re.match("다시|재시|재부|껐다", m[1]) else "종료"
         return Do("power", way, f"컴퓨터 {way}", True)
+    if (m := CLICK.fullmatch(t)) and not re.search(r"하고|그리고|다음에|^(?:이|그|저|여기|거기|이거|그거|저거|아무|버튼|단추|링크|탭|메뉴|마우스|왼쪽|오른쪽|전원)(?:에|을|를|의)?$", m[1]):
+        return Do("click", (m[1], {"링크": "링크", "탭": "탭", "메뉴": "메뉴"}.get(m[2], "")), f"'{m[1]}' 누르기", False)
     # 창 하나
     who = rf"(?:({APP})|{THIS})(?:프로그램)?(창|화면|프로그램)?"
     for shape, kind in ((r"(?:을|를|좀|이|가)*(?:맨)?앞으로(?:좀)?(?:가져와|꺼내|보내|띄워|불러와|와)" + E, "focus"), (r"(?:으로|로)(?:화면)?(?:전환해?|바꿔|넘어가|이동해?|돌아가|가)" + E, "focus"),
@@ -223,6 +227,8 @@ def run(d):
     if not WINDOWS:
         raise ValueError("Windows 에서만 할 수 있습니다.")
     u = ctypes.windll.user32
+    if d.kind == "click":                              # 승인이 필요한지 알아보지 않고 누르는 길은 두지 않는다
+        raise ValueError("버튼은 이름을 확인한 뒤에만 누릅니다.")
     if d.kind == "open":
         os.startfile(d.arg)
         return f"{d.label}, 열었습니다."

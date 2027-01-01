@@ -32,6 +32,7 @@ from PySide6.QtWidgets import QApplication, QFileIconProvider, QHBoxLayout, QLin
 
 import agenda
 import board
+import buttons
 import extra
 import core as C
 from gesture import HandCamera
@@ -47,7 +48,7 @@ import weather
 from voice import VOICES, Voice
 from popup import Popup
 from learner import MAYBE, NO, SURE, YES, Learner, near, plain
-from wake import Ear, Precise, clean, match, roomy, unfinished
+from wake import Ear, Precise, clean, done_word, match, roomy, unfinished
 
 BASE = Path(__file__).resolve().parent
 WINDOWS = sys.platform == "win32"
@@ -816,6 +817,7 @@ class Hologram(QWidget):
         self.ear_seen, self.ear_check, self.ear_wait = (None, 0, 0), 0.0, 5      # 귀가 살아 있는지 살핀 기록
         self.quiet_since, self.leaving, self.told_note, self.told_new = 0.0, 0.0, "", ""
         self.early = ""                                # 답이 다 나오기 전에 먼저 읽은 첫 문장
+        self.over = ""                                 # "Done"으로 마친 말. 정밀 귀가 끝말까지 다시 적으면 뗀다
         self.partial, self.holding = None, False       # partial: (글, 소리) 아직 맺어지지 않은 말
         self.core.can_do = self.can_do
         voice.SPEAKING.update(settings["readings"])
@@ -1117,7 +1119,17 @@ class Hologram(QWidget):
         """창 바꾸기, 입력, 단축키 (작업 쪽 흐름에서 실행)"""
         if d.ask and not self.core.confirm(d.label, "저장하지 않은 파일이 있으면 먼저 저장해 주세요."):
             return "승인되지 않아 하지 않았습니다."
-        said = pcdo.run(d)
+        if d.kind == "click":
+            window, title, item, why = buttons.look(*d.arg)
+            name = item.name[:40]
+            if why and not self.core.confirm(f"'{name}' 버튼 클릭", f"{why}\n창: {title[:60]}"):
+                return "승인되지 않아 누르지 않았습니다."
+            if self.core.stopped:
+                return ""
+            buttons.press(window, item)
+            said = f"'{name}' 눌렀습니다."
+        else:
+            said = pcdo.run(d)
         self.core.log("pc", what=d.kind, name=d.label)         # 입력한 글은 남기지 않는다
         self.core.ok = True
         self.events.put(("did", said))
@@ -1544,6 +1556,7 @@ class Hologram(QWidget):
             self.ear.precise.warm()
         if self.confirm or self.core.busy.locked():
             self.drop(wav)
+            rest = done_word(rest, is_job=self.can_do)[0]
             if STOP.fullmatch(rest.replace(" ", "")):          # 일하는 중에도 말로 멈출 수 있다
                 self.local("멈춰")
             elif self.confirm:
@@ -1678,9 +1691,18 @@ class Hologram(QWidget):
 
     def spoken_command(self, text, wav, strict=False, whole=False):
         """들은 말 → 아는 말이면 바로, 아니면 더 정확한 귀로 다시 듣고 가장 가까운 말을 고른다. whole: 키를 눌러 끝까지 들은 말"""
-        self.waiting = 0.0
+        self.waiting, self.over = 0.0, ""
         text = " ".join(clean(text).split())
         ended = re.search(r"(?:^|\s)(끝|이상|이상이야|여기까지|말 끝났어)$", text) if self.partial else None
+        text, over = done_word(text, is_job=self.can_do)
+        if over:
+            whole, ended = True, ended or not text
+            if not text and (self.asking or not self.partial):      # 할 일을 말하지 않고 "Done"만 했다. 되물은 것에 대한 대답으로도 보지 않는다
+                self.drop(wav)
+                if not strict:
+                    self.note("할 일을 먼저 말씀하시고 마지막에 Done이라고 해 주세요.")
+                    self.waiting = -1.0
+                return
         if self.partial and not self.asking:
             if ended:
                 self.drop(wav)
@@ -1688,6 +1710,7 @@ class Hologram(QWidget):
                 self.partial = None
             else:
                 text, wav = self.join(text, wav)
+        self.over = text if over else ""
         if wav and not whole and not strict and not self.asking and unfinished(text) and not self.can_do(text) and not STOP.fullmatch(text.replace(" ", "")) and not CLOSE.fullmatch(text.replace(" ", "")):
             self.wait_more(text, wav)
             return
@@ -1705,7 +1728,7 @@ class Hologram(QWidget):
             sound = C.samples(wav) if wav else None
         except (OSError, ValueError, EOFError):
             sound = None
-        if self.run_known(text, [text], sound):
+        if self.run_known(text, [text], None if over else sound):      # 끝말이 섞인 소리로는 내 발음을 배우지 않는다
             self.drop(wav)
         elif wav:
             self.strict = strict
@@ -1720,9 +1743,12 @@ class Hologram(QWidget):
             QTimer.singleShot(30, lambda: self.decide(texts, sound, tries - 1))
             return
         strict, self.strict, names = self.strict, False, self.s["wake_words"]
-        out = []
+        over, self.over, out = self.over, "", []
+        sound = None if over else sound                  # 끝말이 섞인 소리로는 내 발음을 배우지 않는다
         for t in texts:
             t = " ".join(clean(t).split())
+            if over and not t.endswith(over[-2:]):       # 먼저 들은 글에는 없는 끝말이 붙었다
+                t = done_word(t, is_job=self.can_do)[0] or over
             rest = match(t, names, heard=self.s["wake_heard"])
             if rest == "" and strict:
                 self.called("", None)
@@ -1806,6 +1832,9 @@ class Hologram(QWidget):
                 self.drop(wav)
         elif kind == "dictate_end":
             self.dictate(False)
+        elif kind == "barge":                            # 말하는 중에 "벤자민, 멈춰"라고 했다
+            if self.voice and self.voice.speaking:
+                self.local("멈춰")
         elif kind == "called":
             self.partial = None
             self.called(text, wav)
@@ -1910,7 +1939,9 @@ class Hologram(QWidget):
         live = bool(v and v.speaking)
         s.voice_level = v.level if live else None
         if self.ear and live:
-            self.ear.mute_until = now + .35
+            self.ear.mute_until, self.ear.own = now + .35, v.saying
+        elif self.ear:
+            self.ear.own = ""
         if self.waiting == -1.0 and not live:
             self.waiting = now + 10
             if self.ear:
