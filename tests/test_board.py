@@ -85,6 +85,15 @@ class Test(unittest.TestCase):
         self.assertGreater(k.avoid["COM9"], self.now)
         self.assertEqual(len(self.opened), 1)
 
+    def test_replug_is_tried_at_once(self):
+        p = Fake(HELLO)
+        k, names = self.link(Fake(), p), iter([["COM9"], [], ["COM9"]])
+        p.on_end = k.stop
+        k.find = lambda: next(names)
+        k.run()
+        self.assertEqual(len(self.opened), 2)
+        self.assertLess(self.opened[1] - self.opened[0], 30)
+
     def test_press_before_hello_is_ignored(self):
         p = Fake(b'{"t":"press","action":"yes","id":"77"}\n')
         self.link(p).run()
