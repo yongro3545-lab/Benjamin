@@ -89,7 +89,7 @@ class Listening(unittest.TestCase):
                 now += BLOCK
                 ear.feed(np.full(512, .2, np.float32), now)
             self.assertEqual(got, ["barge"] * want)
-            self.assertLess(len(asked), 9)
+            self.assertLess(len(asked), 11)
             self.assertLessEqual(max(asked, default=0), 2 * wake.RATE)
 
     def test_known_job_is_quick(self):

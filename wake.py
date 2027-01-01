@@ -481,7 +481,7 @@ class Ear(threading.Thread):
             self.own = ""
             self.echoes.clear()
             self.emit("barge", "", None)
-        self.echo_at = now + max(.6, (time.monotonic() - began) * 4)      # 느린 PC 에서는 드물게 확인한다
+        self.echo_at = now + max(.4, (time.monotonic() - began) * 2.5)      # 느린 PC 에서는 드물게 확인한다
 
     def gather(self, kind, text, seg, now):
         """말이 끝날 때까지 모은다"""
