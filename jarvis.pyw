@@ -31,6 +31,7 @@ from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QCursor, QFont, QFo
 from PySide6.QtWidgets import QApplication, QFileIconProvider, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton, QSystemTrayIcon, QWidget
 
 import agenda
+import board
 import buttons
 import extra
 import core as C
@@ -840,6 +841,7 @@ class Hologram(QWidget):
         self.busy_since, self.paint_ms, self.awake, self.last_talk = 0.0, 8.0, False, 0.0
         self.asking, self.queue, self.last_run, self.strict, self.follow_until = None, [], None, False, 0.0
         self.missed, self.dictating, self.alerts, self.files_seen = collections.deque(maxlen=12), None, [], None
+        self.link, self.link_at, self.told_at, self.ask_text = None, 0.0, -999.0, ""      # 책상 위 보드
         self.make_learner()
         QTimer(self, timeout=self.watch, interval=150_000).start()
         QTimer(self, timeout=self.remind, interval=5000).start()
@@ -1907,7 +1909,7 @@ class Hologram(QWidget):
             self.scene.speak(self.wrap(text)[:3])
             self.scene.read = 1e8                      # 글자가 흘러가지 않고 한 번에 보인다
         self.quiet_since = time.monotonic()
-        self.spoken = text[:600] if full else summary.speech(text)
+        self.spoken, self.told_at = text[:600] if full else summary.speech(text), time.monotonic()
         told, self.early = self.early, ""
         if self.voice and not (told and text.startswith(told)):      # 이미 읽은 결론은 되풀이하지 않는다
             self.voice.say(self.spoken)
@@ -2206,6 +2208,7 @@ class Hologram(QWidget):
         s = self.scene
         self.follow_voice(now)
         self.watch_ear(now)
+        self.tell_board(now)
         self.next_step()
         self.stay_awake(now)
         if not self.isVisible():
@@ -2242,6 +2245,8 @@ class Hologram(QWidget):
                 self.on_ear(*d[1:])
             else:
                 self.drop(d[3])
+        elif kind == "board":
+            self.on_board(*d)
         elif kind == "camfail":
             if self.camera and d[0] is self.cam_token:
                 self.set_camera(False)
@@ -2275,6 +2280,47 @@ class Hologram(QWidget):
             self.marker.update()
         if self.isVisible():
             self.update()
+
+    # ── 책상 위 보드 ──
+    def set_link(self, on):
+        if on and not self.link:
+            self.link = board.Link(lambda action, ask: self.events.put(("board", (action, ask))))
+            self.link.start()
+        elif not on and self.link:
+            self.link.stop()
+            self.link = None
+
+    def tell_board(self, now):
+        """지금 상태와 방금 답을 보드에 보인다. 바뀐 것만 나간다"""
+        if not self.link or not self.link.linked or now - self.link_at < .15:
+            return
+        self.link_at, s = now, self.scene
+        if self.confirm:
+            t = " ".join(self.ask_text.split())
+            self.link.show("confirm", s.title, t if len(t) < 90 else t[:70] + "… (전체 내용은 PC 화면에 있습니다)", self.confirm)
+        elif s.state in ("thinking", "acting", "listening"):
+            self.link.show(s.state, s.title, " ".join(s.lines))
+        elif self.voice and self.voice.speaking:
+            self.link.show("speaking", "", self.spoken)
+        elif self.spoken and now - self.told_at < max(20, self.s["popup_sec"]):      # 화면에서 사라진 뒤에도 잠시 남긴다
+            self.link.show("error" if s.state == "error" else "done", s.title if s.state != "idle" else "", self.spoken)
+        elif s.state == "idle":
+            self.link.show("idle", "")
+        else:
+            self.link.show(s.state, s.title, " ".join(s.lines))
+
+    def on_board(self, action, ask):
+        """보드의 단추. 승인은 보드에 보인 그 요청이 아직 기다리고 있을 때만 통한다"""
+        if action in ("yes", "no"):
+            if self.confirm and ask == str(self.confirm):
+                self.answer(action == "yes")
+        elif action == "stop":
+            if self.scene.state in ("thinking", "acting") and not self.confirm:
+                self.core.stop()
+            elif self.voice:
+                self.voice.stop()
+        elif not self.confirm and not self.core.busy.locked():
+            self.hotkey(3)
 
     def on_core(self, kind, d):
         s = self.scene
@@ -2328,6 +2374,7 @@ class Hologram(QWidget):
                 self.voice.say(d)
         elif kind == "confirm":
             self.confirm, name, detail = d
+            self.ask_text = detail
             s.set_state("confirm", f"{name} 할까요?")
             self.close_files()
             s.set_state("confirm", f"{name} 할까요?")
@@ -2352,6 +2399,7 @@ class Hologram(QWidget):
 
     def shutdown(self):
         self.popup.close_now()
+        self.set_link(False)
         self.core.stop()
         if self.ear:
             self.ear.running = False
@@ -2503,6 +2551,7 @@ def main():
     if holdkey.WINDOWS:
         w.hold = holdkey.HoldKey(lambda what: w.events.put(("hold", what)), w.s["talk_key"])
         w.hold.start()
+    w.set_link(w.s["board"])                               # 시험에서는 켜지 않도록 여기서 시작한다
     tray(app, w)
     app.aboutToQuit.connect(w.shutdown)
     box.append(w)
