@@ -391,6 +391,10 @@ class Panel(QWidget):
         self.rest.setCurrentIndex(max(0, self.rest.findData(self.w.s["pause"])))
         self.rest.activated.connect(self.keep_pause)
         box.addLayout(row(label("말을 멈춘 뒤 기다리는 시간", 13, wrap=False), self.rest))
+        desk = QCheckBox("책상 위 보드(USB) 쓰기 (꽂으면 저절로 이어집니다. 보드가 없으면 아무 영향이 없습니다)")
+        desk.setChecked(bool(self.w.s["board"]))
+        desk.toggled.connect(lambda on: (self.save(board=on), self.w.set_link(on)))
+        box.addWidget(desk)
         self.key = QComboBox()
         for k, (name, _) in holdkey.CHOICES.items():
             self.key.addItem(name, k)
