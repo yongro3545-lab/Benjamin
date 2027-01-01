@@ -12,7 +12,7 @@ import threading
 from ctypes import wintypes
 
 import pcdo
-from wake import TYPING_END, plain_text
+from wake import TYPING_END, plain_text, unfinished
 
 WINDOWS = sys.platform == "win32"
 START = re.compile(r"(?:(?:지금부터|여기에?|여기다|커서에|내말|말하는대로|말하는거|그대로)(?:를|을)?)*(?:(?:타이핑|입력|타자)(?:모드)?(?:를|을)?(?:시작|켜)(?:해)?|(?:여기에?|여기다|커서에|말하는대로)(?:좀)?(?:받아적어|받아써|받아쓰기해?|입력해|타이핑해|적어))(?:줘|주세요)?")
@@ -29,11 +29,20 @@ def again(text):
     return bool(AGAIN.fullmatch(plain_text(text)))
 
 
+def pause(word):
+    """말하다 쉬었을 뿐인데 마침표가 찍힌 곳: "만들었고." 은 쉼표로, "보고서를." 은 없앤다"""
+    if re.search(r"(?:[가-힣]니까|보고|광고|창고|재고|사고|최고)$", word) and not re.search(r"(?:하|으|이|되|보|가|오|주)니까$", word):
+        return "."
+    if re.search(r"(?:하며|으며|이며|고|지만|는데|은데|면서|려고|때문에|니까|어서|아서|으면|하면)$", word):
+        return ","
+    return "" if unfinished(word) or re.search(r"[가-힣](?:적|이)$", word) else "."
+
+
 def tidy(text):
     """군소리를 빼고 한 줄로 만든다. 줄바꿈은 대화창에서 보내기가 되므로 남기지 않는다"""
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
     out = re.sub(r"(?<!\S)(?:음+|어+|으+음*|흠+)(?:\s*[,.…~]+\s*|\s+)(?=\S)", "", text)      # "음, 어, 내일은" → "내일은"
-    out = re.sub(r"([가-힣](?:하며|으며|하고|이고|지만|는데|은데|면서|려고|때문에))\.(?=\s\S)", r"\1,", out)      # 쉬었을 뿐인데 마침표가 찍힌 곳
+    out = re.sub(r"(\S*[가-힣])\.(?=\s\S)", lambda m: m[1] + pause(m[1]), out)
     return out.strip() or text
 
 

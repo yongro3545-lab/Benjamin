@@ -843,7 +843,7 @@ class Hologram(QWidget):
         self.asking, self.queue, self.last_run, self.strict, self.follow_until = None, [], None, False, 0.0
         self.missed, self.dictating, self.alerts, self.files_seen = collections.deque(maxlen=12), None, [], None
         self.pill = Pill(lambda: self.ear.level if self.ear else 0.0)
-        self.typing, self.free, self.free_at = False, None, 0.0      # 받아쓰기 키를 누르고 있는지, 이어서 받아쓰는 창, 마지막으로 적은 때
+        self.typing, self.free, self.free_at, self.key_up = False, None, 0.0, 0.0      # 받아쓰기 키를 누르고 있는지, 이어서 받아쓰는 창, 마지막으로 적은 때
         self.writer = writing.Writer(self.hear_well, lambda *a: self.events.put(("writer", a)))
         self.writer.start()
         self.link, self.link_at, self.told_at, self.ask_text = None, 0.0, -999.0, ""      # 책상 위 보드
@@ -1293,6 +1293,7 @@ class Hologram(QWidget):
             self.typing = False
             ear.hold_up(what == "up")
             if what == "up":
+                self.key_up = time.monotonic()
                 self.pill.tell("write", seconds=30)
             elif self.free:
                 self.pill.tell("listen")
@@ -1346,7 +1347,8 @@ class Hologram(QWidget):
                 self.pill.tell("warn", f"{text} · 받아쓰기를 멈췄습니다", 6)
         else:
             self.free_at = time.monotonic()
-            self.core.log("typed", letters=len(text))          # 글은 남기지 않고 글자 수만 센다
+            self.core.log("typed", letters=len(text), sec=round(time.monotonic() - self.key_up, 1) if self.key_up else None)      # 글은 남기지 않고 글자 수와 걸린 시간만
+            self.key_up = 0.0
             if not self.typing:
                 self.pill.tell("listen") if self.free else self.pill.tell("done", "적었습니다", 1)
 
