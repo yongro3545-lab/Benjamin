@@ -16,3 +16,5 @@ my_speech.tmp
 my_sounds.npz
 training/
 jarvis_crash.log
+
+board/.pio/

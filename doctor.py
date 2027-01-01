@@ -130,6 +130,9 @@ def rows(w=None):
         add(None if gone or not agent else True, "AI 연결 (없어도 기본 업무는 됩니다)", f"{name} 설정됨, 프로그램은 없음" if gone else name or "연결 안 함", "대시보드 → Copilot 연결" if gone or not agent else "")
     except (OSError, ValueError):
         add(None, "설정", "settings.json 이 아직 없거나 읽을 수 없음", "")
+    link = getattr(w, "link", None)
+    if link and (link.linked or link.trouble):             # 보드를 쓰지 않는 PC 에서는 적지 않는다
+        add(True if link.linked else None, "책상 위 보드", f"이어져 있음 (보드 프로그램 {link.version})" if link.linked else link.trouble, "" if link.linked else "USB 를 뺐다 다시 꽂기. 다른 프로그램이 쓰고 있으면 닫기")
     died = guard.deaths()
     add(not died, "갑자기 꺼진 기록 (7일)", f"{len(died)}번, 마지막 {died[-1][0]:%m-%d %H:%M} {died[-1][1]}" if died else "없음", "아래 기록을 복사해 알려 주세요")
     if w is not None and (mb := memory()):

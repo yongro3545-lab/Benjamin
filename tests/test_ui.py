@@ -49,6 +49,39 @@ class Test(unittest.TestCase):
         self.w.move(0, 0)
         self.run_for(.1)
 
+    def test_desk_board(self):
+        """보드에는 지금 상태가 보이고, 승인은 그 요청이 기다릴 때만 통한다"""
+        w, shown, did = self.w, [], []
+        self.assertIsNone(w.link)                          # 시험에서는 실제 보드를 찾지 않는다
+        w.link = holo.types.SimpleNamespace(linked=True, show=lambda *a: shown.append(a), stop=lambda: None)
+        w.core.answer_confirm = lambda cid, ok: did.append((cid, ok))
+        now = iter(range(1000, 9000))
+        tell = lambda: (w.tell_board(next(now)), shown[-1])[1]
+        self.assertEqual(tell()[0], "idle")
+        w.on_core("confirm", (77, "화면 내용을 보내기", "긴 내용 " * 60))
+        got = tell()
+        self.assertEqual((got[0], got[3]), ("confirm", 77))
+        self.assertIn("PC 화면", got[2])
+        w.on_board("talk", "")
+        w.on_board("yes", "76")
+        w.on_board("stop", "77")
+        self.assertEqual(did, [])
+        w.on_board("yes", "77")
+        self.assertEqual(did, [(77, True)])
+        w.on_core("confirm_closed", 77)
+        w.on_board("no", "77")
+        self.assertEqual(len(did), 1)
+        w.say("내일은 맑습니다.")
+        w.scene.set_state("idle", "")
+        w.link_at = -9.0
+        w.tell_board(w.told_at + 1)
+        self.assertEqual((shown[-1][0], shown[-1][2]), ("done", "내일은 맑습니다."))
+        w.tell_board(w.told_at + 999)
+        self.assertEqual(shown[-1][0], "idle")
+        w.link = None
+        w.tell_board(w.told_at + 2000)
+        w.on_board("stop", "")
+
     def test_dead_ear_is_revived(self):
         """귀가 죽거나 멎으면 스스로 다시 켠다"""
         made, w = [], self.w
