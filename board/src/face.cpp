@@ -3,7 +3,8 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include "face.h"
+#include "draw.h"
+FaceStyle faceStyle = F_KID;
 int faceFast = 0;                                            // 빠른 메모리에 잡힌 장수 (0~2)
 #ifdef ARDUINO
   #include <esp_heap_caps.h>
@@ -18,8 +19,7 @@ int faceFast = 0;                                            // 빠른 메모리
 
 static const int N = FACE_N;
 static const float PI_ = 3.14159265f, TAU = 2 * PI_;
-static uint8_t *body, *light;                                // 몸(은빛)과 빛(눈, 신호)
-struct V2 { float x, y; };
+uint8_t *body, *light;                                // 몸(은빛)과 빛(눈, 신호)
 struct V3 { float x, y, z; };
 
 // ── 헬멧 (오른쪽 반만 적고 왼쪽은 뒤집어 만든다) ──
@@ -104,8 +104,18 @@ static void build() {
 }
 
 // ── 그리기 도구 ──
+static bool colour = false;                                  // 꼬마는 색을 바로 칠하므로 빛도 그 위에 얹는다
+static uint16_t inkBody[256], inkLight[256];
+
+static inline void lay(const uint8_t *p, int x, int y, int v) {      // 색마다 더 밝은 쪽을 남긴다
+  uint16_t &d = rowOf(y)[x], c = (p == body ? inkBody : inkLight)[v > 255 ? 255 : v];
+  uint16_t r = (d & 0xF800) > (c & 0xF800) ? d & 0xF800 : c & 0xF800, g = (d & 0x07E0) > (c & 0x07E0) ? d & 0x07E0 : c & 0x07E0, b = (d & 0x1F) > (c & 0x1F) ? d & 0x1F : c & 0x1F;
+  d = r | g | b;
+}
+
 static inline void add(uint8_t *p, int x, int y, int v) {
   if ((unsigned)x >= (unsigned)N || (unsigned)y >= (unsigned)N || v <= 0) return;
+  if (colour) { lay(p, x, y, v); return; }
   uint8_t &d = p[y * N + x];
   int s = d + v;
   d = s > 255 ? 255 : s;
@@ -128,12 +138,13 @@ static void line(uint8_t *p, V2 a, V2 b, float v) {          // 가장자리가 
 }
 
 static inline void most(uint8_t *p, int x, int y, int v) {   // 겹친 곳이 구슬처럼 밝아지지 않게 큰 값만 남긴다
+  if (colour) { if (v > 0) lay(p, x, y, v); return; }
   uint8_t &d = p[y * N + x];
   if (v > d) d = v > 255 ? 255 : v;
 }
 
 // 굵기와 번짐이 있는 선. 점을 찍을 때는 양 끝을 같게 준다
-static void stroke(uint8_t *p, V2 a, V2 b, float half, float glow, float v) {
+void stroke(uint8_t *p, V2 a, V2 b, float half, float glow, float v) {
   float r = half + glow;
   int x0 = (int)fmaxf(0, fminf(a.x, b.x) - r), x1 = (int)fminf(N - 1, fmaxf(a.x, b.x) + r + 1);
   int y0 = (int)fmaxf(0, fminf(a.y, b.y) - r), y1 = (int)fminf(N - 1, fmaxf(a.y, b.y) + r + 1);
@@ -240,11 +251,11 @@ static Mood mood = M_SLEEP;
 static uint32_t since = 0, last = 0;
 static float spin = 0, warmth = 0, alarm_ = 0, wake_ = 0;     // 색과 밝기도 서서히 바뀐다
 
-static float hash(uint32_t n) {
+float hash(uint32_t n) {
   n = (n ^ 61) ^ (n >> 16); n *= 9; n ^= n >> 4; n *= 0x27d4eb2d; n ^= n >> 15;
   return (n & 0xffff) / 65535.0f;
 }
-static float ease(float x) { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
+float ease(float x) { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
 
 static V3 rotate(V3 p, const Look &l) {
   float cy = cosf(l.yaw), sy = sinf(l.yaw), cp = cosf(l.pitch), sp = sinf(l.pitch), cr = cosf(l.roll), sr = sinf(l.roll);
@@ -374,6 +385,20 @@ static void drawOrbits(float level, float t, bool front) {   // 둘레를 도는
   }
 }
 
+static void drawStage(float level, float t) {                // 발밑의 홀로그램 받침
+  float u = K / 60;
+  for (int k = 0; k < 3; k++) {
+    float rx = (34 + 15 * k + 2 * sinf(t * 2 + k)) * u, ry = rx * .20f;
+    V2 was = {};
+    for (int i = 0; i <= 32; i++) {
+      float a = i * TAU / 32;
+      V2 p = {N / 2.0f + rx * cosf(a), N / 2.0f + 117 * u + ry * sinf(a)};
+      if (i) stroke(light, was, p, .5f, 2.5f, (150 - 38 * k) * level);
+      was = p;
+    }
+  }
+}
+
 // ── 기분을 알리는 신호 (얼굴 옆에 뜨는 것) ──
 static V2 at(float x, float y) { return {N / 2.0f + x * K / 60, N / 2.0f + y * K / 60}; }
 
@@ -427,6 +452,7 @@ static void drawSigns(float s, float t) {                    // s: 이 기분이
       }
       arc(light, c, r, 0, TAU, 1.8f * u, 190);
       dotAt(light, c, 4 * u, 4 * u, 220);
+      if (colour) break;                                     // 꼬마는 자판을 두드린다
       float y = N / 2.0f + 84 * u * sinf(s * 2.4f), w = 66 * u * sqrtf(fmaxf(0, 1 - powf(sinf(s * 2.4f) * .8f, 2)));
       stroke(light, {N / 2.0f - w, y}, {N / 2.0f + w, y}, .5f, 9 * u, 120);
       break;
@@ -562,7 +588,9 @@ static void ramp(const float (*c)[3], uint8_t (*out)[3]) {   // 0 → 64 → 160
   }
 }
 
-static void paint(uint16_t *out) {
+static uint32_t pb[256], pl[256];                            // 빨강, 초록, 파랑을 10비트씩 묶어 한 번에 더한다
+
+static void tint() {
   static const float B[3][4][3] = {{{0, 0, 0}, {34, 46, 62}, {142, 162, 186}, {236, 244, 255}},
                                    {{0, 0, 0}, {70, 40, 8}, {214, 146, 48}, {255, 232, 176}},
                                    {{0, 0, 0}, {66, 26, 26}, {190, 96, 84}, {255, 214, 204}}};
@@ -570,7 +598,6 @@ static void paint(uint16_t *out) {
                                    {{0, 0, 0}, {92, 46, 0}, {255, 172, 40}, {255, 250, 224}},
                                    {{0, 0, 0}, {96, 8, 4}, {255, 70, 48}, {255, 232, 224}}};
   static uint8_t b[256][3], l[256][3];
-  static uint32_t pb[256], pl[256];                          // 빨강, 초록, 파랑을 10비트씩 묶어 한 번에 더한다
   float cb[4][3], cl[4][3];
   for (int i = 0; i < 4; i++)
     for (int k = 0; k < 3; k++) {
@@ -584,7 +611,12 @@ static void paint(uint16_t *out) {
   for (int i = 0; i < 256; i++) {
     pb[i] = b[i][0] << 20 | b[i][1] << 10 | b[i][2];
     pl[i] = l[i][0] << 20 | l[i][1] << 10 | l[i][2];
+    inkBody[i] = (b[i][0] >> 3) << 11 | (b[i][1] >> 2) << 5 | b[i][2] >> 3;
+    inkLight[i] = (l[i][0] >> 3) << 11 | (l[i][1] >> 2) << 5 | l[i][2] >> 3;
   }
+}
+
+static void paint(uint16_t *out) {
   const uint32_t *bw = (const uint32_t *)body, *lw = (const uint32_t *)light;
   for (int i = 0; i < N * N; i += 4, out += 4) {
     if (!(*bw | *lw)) {                                      // 빈 곳이 많아 네 점씩 건너뛴다
@@ -620,10 +652,23 @@ void faceDraw(uint16_t *out, uint32_t now, float scale) {
   last = now;
   float s = (now - since) / 1000.0f, t = (now % 3600000) / 1000.0f;
   act(s, t, now, dt);
+  tint();
   memset(body, 0, N * N);
   memset(light, 0, N * N);
   K = 60 * scale;
   C0 = {N / 2.0f + now_.dx * scale, N / 2.0f + now_.dy * scale};
+  colour = faceStyle == F_KID;
+  if (colour) {
+    drawRings(wake_ * .75f, t);
+    drawStage(wake_, t);
+    drawOrbits(wake_, t, false);
+    kidDraw(mood, s, t, dt, scale);
+    drawOrbits(wake_, t, true);
+    drawSigns(s, t);
+    memcpy(out, body, N * N);
+    memcpy(out + N * N / 2, light, N * N);
+    return;
+  }
   drawRings(wake_, t);
   drawOrbits(wake_, t, false);
   drawEars(wake_, false);

@@ -3,6 +3,7 @@
 //   보드 → PC  {"t":"hello","device":"benjamin-board",..}   {"t":"pong"}   {"t":"press","action":..,"id":..}
 // 소리, 비밀번호, 인터넷은 다루지 않는다. 승인은 화면에 보이는 그 요청의 번호를 함께 보내야만 통한다.
 #include <ArduinoJson.h>
+#include <Preferences.h>
 #include <Wire.h>
 #include "app.h"
 #include "face.h"
@@ -121,6 +122,19 @@ static void bootButton(uint32_t now) {
   }
 }
 
+void saveStyle(int style) {
+  Preferences p;
+  p.begin("board");
+  p.putUChar("face", style);
+  p.end();
+}
+
+static void loadStyle() {
+  Preferences p;
+  if (p.begin("board", true)) faceStyle = p.getUChar("face", F_KID) == F_HELMET ? F_HELMET : F_KID;
+  p.end();
+}
+
 void setup() {
   Serial.setRxBufferSize(4096);
   Serial.begin(115200);
@@ -129,6 +143,7 @@ void setup() {
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
   delay(20);
   lcdCs = findLcdCs();
+  loadStyle();
   uiBegin(lcdCs);
 }
 

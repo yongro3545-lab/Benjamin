@@ -126,6 +126,11 @@ static void onFace(lv_event_t *) {
   if (!asking() && !working()) uiPress("talk");
 }
 
+static void onHold(lv_event_t *) {                           // 길게 누르면 꼬마와 헬멧을 바꾼다
+  faceStyle = faceStyle == F_KID ? F_HELMET : F_KID;
+  saveStyle(faceStyle);
+}
+
 static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *px) {
   panel->draw16bitRGBBitmap(a->x1, a->y1, (uint16_t *)px, lv_area_get_width(a), lv_area_get_height(a));
   lv_display_flush_ready(d);
@@ -238,7 +243,8 @@ void uiBegin(int cs) {
     face = lv_image_create(s);
     lv_image_set_src(face, &picture);
     lv_obj_add_flag(face, LV_OBJ_FLAG_CLICKABLE);            // 얼굴을 누르면 이름을 부르지 않아도 듣는다
-    lv_obj_add_event_cb(face, onFace, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(face, onFace, LV_EVENT_SHORT_CLICKED, nullptr);
+    lv_obj_add_event_cb(face, onHold, LV_EVENT_LONG_PRESSED, nullptr);
   }
   dot = lv_obj_create(s);
   lv_obj_set_size(dot, 8, 8);
