@@ -64,6 +64,10 @@ def sounds(add, w):
         ear = w.ear
         if w.ear_note:
             add(False, "마이크", w.ear_note, "대시보드 → 마이크 · 내 목소리")
+        elif ear and not ear.is_alive():
+            add(False, "마이크", "듣는 부분이 멎었음", "곧 스스로 다시 켭니다. 1분 뒤에도 그대로면 작업 표시줄 아이콘 → 완전히 종료 후 다시 실행")
+        elif ear and ear.blocks and ear.broken:
+            add(None, "마이크", f"듣는 중, 오류로 {ear.broken}번 다시 켬", "자주 생기면 쓰지 않는 프로그램을 닫아 메모리를 비우세요")
         elif ear and ear.blocks and ear.loudest == 0:
             add(False, "마이크", "열렸지만 소리가 전혀 들어오지 않음", "대시보드 → 마이크 · 내 목소리 1번에서 권한 켜기")
         else:

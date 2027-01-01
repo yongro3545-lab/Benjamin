@@ -20,6 +20,7 @@ import queue
 import threading
 import time
 import traceback
+import types
 import urllib.parse
 from pathlib import Path
 
@@ -811,6 +812,7 @@ class Hologram(QWidget):
         self.aim, self.aim_since, self.aim_done, self.cool = None, 0.0, False, 0.0
         self.ghost_before = True
         self.spoken, self.waiting, self.ear, self.ear_note = "", 0.0, None, ""
+        self.ear_seen, self.ear_check, self.ear_wait = (None, 0, 0), 0.0, 5      # 귀가 살아 있는지 살핀 기록
         self.quiet_since, self.leaving, self.told_note, self.told_new = 0.0, 0.0, "", ""
         self.early = ""                                # 답이 다 나오기 전에 먼저 읽은 첫 문장
         self.partial, self.holding = None, False       # partial: (글, 소리) 아직 맺어지지 않은 말
@@ -1415,15 +1417,37 @@ class Hologram(QWidget):
         else:
             token = object()
             self.ear_token = token
+            old, self.ear_seen = self.ear, (None, 0, 0)
             self.ear = Ear(BASE / "models" / "ear", self.s["wake_words"], lambda *a: self.events.put(("ear", (token, *a))),
                            self.s["mic"], self.s["wake_heard"], not on)
             self.ear.pause = max(.1, self.s["pause"] - .6)      # 말소리 감지기가 이미 0.6초를 기다린다
             self.ear.is_job = lambda t: phrases.canon(t) != t or self.learner.nearest(t)[1] >= .88
+            self.ear.precise = old and old.precise or Precise(BASE / "models" / "precise", [*self.s["wake_words"], *phrases.WORDS])
+            self.ear.dictate = bool(old and old.dictate)
             self.ear.start()
-            self.ear.precise = Precise(BASE / "models" / "precise", [*self.s["wake_words"], *phrases.WORDS])
             self.ear.precise.on = bool(self.s["precise"])
             if roomy():
                 self.ear.precise.warm()
+
+    def watch_ear(self, now):
+        """귀가 죽었거나 2분 넘게 꼼짝하지 않으면 다시 켠다. 자꾸 죽으면 점점 드물게(최대 5분) 해 본다"""
+        if now < self.ear_check:
+            return
+        self.ear_check, ear = now + 5, self.ear
+        if not ear or not ear.running:
+            return
+        who, beat, same = self.ear_seen
+        same = same + 1 if who is ear and beat == ear.beat else 0
+        self.ear_seen = (ear, ear.beat, same)
+        if ear.is_alive() and same < 24:
+            if ear.blocks > 2000:                      # 1분쯤 잘 들었다
+                self.ear_wait = 5
+            return
+        guard.note("귀를 다시 켬", "멎음" if not ear.is_alive() else "2분 넘게 응답 없음")
+        ear.running = False                            # 꼼짝하지 않던 귀가 나중에 풀려도 둘이 함께 듣지 않게 한다
+        self.ear_check, self.ear_wait = now + self.ear_wait, min(300, self.ear_wait * 2)
+        self.ear = types.SimpleNamespace(is_alive=lambda: False, precise=ear.precise if not ear.is_alive() else None, dictate=ear.dictate)
+        self.set_ear(self.s["wake"], False)
 
     def appear(self):
         self.leaving, self.quiet_since = 0.0, time.monotonic()
@@ -1472,6 +1496,10 @@ class Hologram(QWidget):
         if what == "down":
             if self.voice:
                 self.voice.stop()                          # 자비스가 말하는 중이면 멈추고 듣는다
+            if ear and not ear.is_alive():
+                self.ear_check = 0.0                   # 기다리지 않고 바로 다시 켠다
+                self.watch_ear(time.monotonic())
+                ear = self.ear
             if not ear or not ear.engine:
                 self.appear()
                 self.scene.set_state("error", "아직 들을 준비가 되지 않았습니다")
@@ -2146,6 +2174,7 @@ class Hologram(QWidget):
             self.finish_talk()
         s = self.scene
         self.follow_voice(now)
+        self.watch_ear(now)
         self.next_step()
         self.stay_awake(now)
         if not self.isVisible():

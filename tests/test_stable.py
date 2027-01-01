@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """끊김, 꺼짐, 막힌 PC 에 대비한 부분"""
+import queue
 import subprocess
 import sys
 import tempfile
@@ -85,6 +86,91 @@ class Listening(unittest.TestCase):
             with mock.patch.object(wake, "roomy", lambda: room):
                 p.rest()
             self.assertEqual(p.engine is not None, left)
+
+
+class Alive(unittest.TestCase):
+    def listen(self, feed, blocks, until, wait=8):
+        """가짜 마이크로 귀를 실제로 돌린다"""
+        got, opened = [], []
+        ear = wake.Ear("x", ["벤자민"], lambda *a: got.append(a))
+        ear.load = lambda: setattr(ear, "vad", Vad())
+        ear.feed = feed(ear)
+
+        class Mic:
+            def __init__(self, q):
+                self.q = q
+
+            def __enter__(self):
+                opened.append(1)
+                threading.Thread(target=self.fill, daemon=True).start()
+
+            def fill(self):
+                for b in blocks:
+                    try:
+                        self.q.put((b, 0.0), timeout=2)
+                    except queue.Full:
+                        return
+
+            def __exit__(self, *a):
+                return False
+        ear.stream = lambda sd, q: Mic(q)
+        sd = types.SimpleNamespace(PortAudioError=type("E", (Exception,), {}), _terminate=lambda: None, _initialize=lambda: None)
+        real = wake.time.sleep
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(sys.modules, sounddevice=sd), mock.patch.object(guard, "FILE", Path(d) / "c.log"), mock.patch.object(wake.time, "sleep", lambda s: real(min(s, .01))):
+            ear.start()
+            end = wake.time.monotonic() + wait
+            while not until(ear, got, opened) and wake.time.monotonic() < end:
+                real(.01)
+            alive = ear.is_alive()
+            ear.running = False
+            ear.join(5)
+        return alive, got, opened, ear
+
+    def test_ear_survives_any_error(self):
+        for error in (MemoryError("Unable to allocate 1.39 MiB"), RuntimeError("bad"), KeyError("x")):
+            times = []
+
+            def feed(ear, error=error):
+                def go(block, now):
+                    times.append(1)
+                    if len(times) == 1:
+                        ear.pressed = [block]
+                        ear.precise = types.SimpleNamespace(engine=object(), plan=1, lock=threading.Lock(), on=True, ready=lambda: True)
+                        raise error
+                return go
+            alive, got, opened, ear = self.listen(feed, [np.ones(512, np.float32)] * 3, lambda e, g, o: len(times) > 4)
+            self.assertTrue(alive and len(opened) >= 2 and len(times) > 4, error)
+            self.assertIn(("held", "", None), got)                       # 키를 누르고 말하던 중이면 기다리게 두지 않는다
+            self.assertEqual(ear.precise.engine is None, isinstance(error, MemoryError))
+            self.assertEqual("메모리" in next(g[1] for g in got if g[0] == "ear" and g[1] != "ready"), isinstance(error, MemoryError))
+
+    def test_dead_silence_reopens_mic(self):
+        sec = wake.RATE // 512
+
+        def feed(ear):
+            def go(block, now):
+                ear.blocks, ear.loudest = ear.blocks + 1, max(ear.loudest, float(block.max()))
+            return go
+        quiet, loud = np.zeros(512, np.float32), np.ones(512, np.float32)
+        _, got, opened, _ = self.listen(feed, [loud] + [quiet] * sec * 61, lambda e, g, o: len(o) > 1)
+        self.assertGreater(len(opened), 1)
+        _, got, opened, _ = self.listen(feed, [quiet] * sec * 50 + [loud], lambda e, g, o: any("전혀" in x[1] for x in g) and g[-1][1] == "ready")
+        self.assertEqual((len(opened), got[-1][1]), (1, "ready"))
+
+    def test_hold_key_survives(self):
+        import holdkey
+        seen, key = [], None
+
+        def down(k):
+            seen.append(1)
+            if len(seen) == 1:
+                raise MemoryError
+            key.running = len(seen) < 5
+            return False
+        key = holdkey.HoldKey(lambda w: None, down=down)
+        with mock.patch.object(holdkey.time, "sleep", lambda s: None):
+            key.run()
+        self.assertEqual(len(seen), 5)
 
 
 class Staying(unittest.TestCase):

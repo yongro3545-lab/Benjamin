@@ -126,44 +126,51 @@ class Voice:
         except Exception as e:
             self.error = f"{type(e).__name__}: {e}"
         while True:
-            turn, text, name = self.jobs.get()
-            if turn != self.turn:
-                continue
-            made = queue.Queue(maxsize=2)
-            if text is None:
-                t = np.arange(int(24000 * .16)) / 24000
-                made.put((0, 0, (.12 * np.sin(2 * np.pi * np.where(t < .07, 880, 1175) * t) * np.minimum(1, np.minimum(t, .16 - t) / .012)).astype(np.float32), 24000))
-                made.put(None)
-                try:
-                    self.play(turn, made)
-                except Exception as e:
-                    self.error = f"{type(e).__name__}: {e}"
-                continue
-            self.error = ""
+            try:
+                self.next_job()
+            except Exception as e:                     # 한 번의 오류로 목소리가 영영 멎지 않게 한다
+                self.error = f"{type(e).__name__}: {e}"
+                self.speaking, self.level = False, 0.0
 
-            def produce():
-                for start, s in split(text):
-                    if turn != self.turn:
-                        break
-                    try:
-                        made.put((start, len(s), *self.synth(s, name)))
-                    except Exception as e:
-                        self.error = f"{type(e).__name__}: {e}"
-                        break
-                made.put(None)
-            worker = threading.Thread(target=produce, daemon=True)
-            worker.start()
+    def next_job(self):
+        turn, text, name = self.jobs.get()
+        if turn != self.turn:
+            return
+        made = queue.Queue(maxsize=2)
+        if text is None:
+            t = np.arange(int(24000 * .16)) / 24000
+            made.put((0, 0, (.12 * np.sin(2 * np.pi * np.where(t < .07, 880, 1175) * t) * np.minimum(1, np.minimum(t, .16 - t) / .012)).astype(np.float32), 24000))
+            made.put(None)
             try:
                 self.play(turn, made)
             except Exception as e:
                 self.error = f"{type(e).__name__}: {e}"
-            while worker.is_alive():                   # 중간에 멈췄으면 남은 문장을 비운다
+            return
+        self.error = ""
+
+        def produce():
+            for start, s in split(text):
+                if turn != self.turn:
+                    break
                 try:
-                    made.get(timeout=.1)
-                except queue.Empty:
-                    pass
-            if turn == self.turn:
-                self.speaking, self.level = False, 0.0
+                    made.put((start, len(s), *self.synth(s, name)))
+                except Exception as e:
+                    self.error = f"{type(e).__name__}: {e}"
+                    break
+            made.put(None)
+        worker = threading.Thread(target=produce, daemon=True)
+        worker.start()
+        try:
+            self.play(turn, made)
+        except Exception as e:
+            self.error = f"{type(e).__name__}: {e}"
+        while worker.is_alive():                   # 중간에 멈췄으면 남은 문장을 비운다
+            try:
+                made.get(timeout=.1)
+            except queue.Empty:
+                pass
+        if turn == self.turn:
+            self.speaking, self.level = False, 0.0
 
     def play(self, turn, made):
         import sounddevice as sd

@@ -42,5 +42,9 @@ class HoldKey(threading.Thread):
 
     def run(self):
         while self.running:
-            self.step(time.monotonic())
+            try:
+                self.step(time.monotonic())
+            except Exception:                          # 메모리 부족 같은 한때의 오류로 키가 영영 먹통이 되지 않게 한다
+                self.since, self.on, self.spoiled = 0.0, False, False
+                time.sleep(1)
             time.sleep(.03 if self.since else .05)
