@@ -34,6 +34,12 @@ def value():
         return p.QueryInterface(U.IUIAutomationValuePattern).CurrentValue if p else None
     except Exception as x: return repr(x)[:60]
 SAY = "한글과 English 123, 됐어요?"
+def patterns():
+    """글 칸인지 가리는 데 쓸 수 있는 다른 단서"""
+    try:
+        e = writing._uia.it.GetFocusedElement()
+        return [n for n, i in (("text", 10014), ("text2", 10024), ("edit", 10032)) if e.GetCurrentPattern(i)], hex(e.GetCurrentPropertyValue(30096)), e.CurrentAriaProperties[:80]
+    except Exception as x: return repr(x)[:80]
 def bring(h):
     """뒤에서 켠 프로그램은 창을 앞으로 못 가져온다. 아무 일도 하지 않는 키를 한 번 보내 그 제한을 푼다"""
     for _ in range(4):
@@ -53,8 +59,9 @@ def walk(title, names, first_tab):
         if i or first_tab: pcdo.press((9,)); time.sleep(.35)
         try: about = writing.box()
         except Exception as x: about = repr(x)[:80]
+        more = patterns()
         t = time.time(); why = writing.put(SAY, h); took = time.time() - t; time.sleep(.3)
-        print(f"{title} {n}: box={about} why={why!r} {took:.2f}s value={value()!r}")
+        print(f"{title} {n}: box={about} why={why!r} {took:.2f}s value={value()!r} {more}")
     return h
 procs = []
 try:
@@ -69,7 +76,7 @@ try:
         print("hold", got, "창 그대로", writing.front() == h)
     if edge:
         procs.append(subprocess.Popen([edge, f"--app={page.as_uri()}", f"--user-data-dir={tmp/'p'}", "--no-first-run", "--inprivate", "--disable-sync", "--no-default-browser-check", "--window-size=500,400"]))
-        walk("BENJ-TEST", ["input", "textarea", "editable-role", "editable", "password", "readonly", "button", "link"], True)
+        walk("BENJ-TEST", ["body", "input", "textarea", "editable-role", "editable", "password", "readonly", "button", "link"], True)
         print("desktop", end=" ")
 finally:
     for x in procs: subprocess.run(["taskkill", "/T", "/F", "/PID", str(x.pid)], capture_output=True)
