@@ -29,6 +29,12 @@ class Words(unittest.TestCase):
             "클로드 코드에 시켜 줘 여행 일정 짜 줘": ("code", "여행 일정 짜 줘"), "클로드 코드 열어 줘": ("code", ""), "클로드 코드 열고 새 채팅 열어 줘": ("code", ""), "클로드 켜 줘": ("chat", "")}.items():
             self.assertEqual(claudeapp.parse(text), want, text)
 
+    def test_misheard(self):
+        """정확한 귀가 실제로 적은 모양"""
+        for text, want in {"클로드 코드 프로그램 실행에서 새 채팅 화면을 열고 일본 여행지 추천해줘": "일본 여행지 추천해줘", "클로드 코드 프로그램 실행에서 채팅 화면을 열고 일본 여행지 추천해줘": "일본 여행지 추천해줘",
+                           "클로드 코드의 다음주 발표 개요 짜라고 시켜줘": "다음주 발표 개요 짜라"}.items():
+            self.assertEqual(claudeapp.parse(text), ("code", want), text)
+
     def test_other_words_are_left(self):
         for text in ("클로드 창 닫아 줘", "클로드 앞으로 가져와 줘", "클로드 코드 창 최대화해 줘", "클라우드에 파일 올려 줘", "클라우드 열어 줘", "클로드 코드가 뭐야", "클로드 열고 저장해 줘", "클로드 코드에서 저장해 줘",
                      "클로드 코드 사용량 알려 줘", "크롬 열고 환율 검색해 줘", "새 탭 열어 줘", "일본 여행 일정 짜 줘"):
