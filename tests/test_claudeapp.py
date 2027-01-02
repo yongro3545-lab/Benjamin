@@ -69,6 +69,11 @@ class Answer(unittest.TestCase):
         self.assertEqual(self.wait(rows + end), [("answer", "후쿠오카를 추천합니다.")])
         self.assertEqual(self.wait(rows + end + ['{"type": "us']), [("answer", "후쿠오카를 추천합니다.")])      # 덜 적힌 줄
 
+    def test_link_text_is_wrapped(self):
+        """집 PC 의 실제 기록 모양: 주소로 채운 글은 안내와 함께 감싸여 적힌다"""
+        rows = [line("user", f'\n\n<pasted_content id="bd9c">\n<system-reminder>\nA link filled in this message.\n</system-reminder>\n{TRIP}\n</pasted_content id="bd9c">\n'), line("assistant", [{"type": "text", "text": "도쿄"}], id="1", stop_reason="end_turn")]
+        self.assertEqual(self.wait(rows), [("answer", "도쿄")])
+
     def test_question_and_stop(self):
         rows = [line("user", TRIP), line("assistant", [{"type": "tool_use", "name": "AskUserQuestion", "input": {}}], id="1", stop_reason="tool_use")]
         self.assertEqual([k for k, _ in self.wait(rows)], ["look"])

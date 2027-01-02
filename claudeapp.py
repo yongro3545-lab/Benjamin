@@ -82,6 +82,12 @@ def said(content):
     return "\n".join(b.get("text") or "" for b in content or () if isinstance(b, dict) and b.get("type") == "text").strip()
 
 
+def asked(content):
+    """사용자가 보낸 글. Claude 프로그램은 주소로 채운 글을 <pasted_content> 로 감싸고 그 사실을 알리는 안내를 앞에 붙여 기록한다"""
+    text = re.sub(r"<system-reminder>.*?</system-reminder>", "", said(content), flags=re.S)
+    return re.sub(r"</?pasted_content[^>]*>", "", text)
+
+
 def progress(lines, request):
     """Claude Code 가 남기는 대화 기록에서 이 요청의 진행: (찾았는지, 끝났는지, 마지막 답, 물어보는 중인지)"""
     found = done = asking = False
@@ -95,7 +101,7 @@ def progress(lines, request):
             continue
         m = d.get("message") if isinstance(d.get("message"), dict) else {}
         if d.get("type") == "user":
-            if same(said(m.get("content")), request):
+            if same(asked(m.get("content")), request):
                 found, done, asking, texts, turn = True, False, False, [], None
             else:
                 asking = False                              # 도구 결과나 대답이 들어왔다
