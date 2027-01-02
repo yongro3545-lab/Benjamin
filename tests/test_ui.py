@@ -38,6 +38,11 @@ class Test(unittest.TestCase):
         self.did, real = [], holo.pcdo.run
         holo.pcdo.run = lambda d: self.did.append(d.label) or "했습니다."
         self.addCleanup(setattr, holo.pcdo, "run", real)
+        self.sent, start, wait = [], holo.claudeapp.start, holo.claudeapp.wait_answer      # Claude 프로그램을 실제로 열지 않는다
+        holo.claudeapp.start = lambda ask, *a, **k: self.sent.append(ask) or ("sent" if ask.request else "opened")
+        holo.claudeapp.wait_answer = lambda request, since, tell, stop: tell("answer", "후쿠오카를 추천합니다.\n- 첫날은 시내입니다.")
+        self.addCleanup(setattr, holo.claudeapp, "start", start)
+        self.addCleanup(setattr, holo.claudeapp, "wait_answer", wait)
         shot = holo.Hologram.shot
         holo.Hologram.shot = lambda w: self.did.append("화면 캡처")
         self.addCleanup(setattr, holo.Hologram, "shot", shot)
@@ -503,6 +508,58 @@ class Test(unittest.TestCase):
         self.until(lambda: not w.core.busy.locked())
         self.assertEqual(len(did), 2)                                      # 승인하지 않으면 끄지 않는다
         self.assertEqual(w.split("크롬 앞으로 가져오고 아래로 내려 줘"), ["크롬 앞으로 가져와 줘", "아래로 내려 줘"])
+
+    def test_claude_window_gets_the_request(self):
+        """바탕화면에서 한 말 한마디로 새 채팅에 요청이 들어가고 답이 팝업에 뜬다"""
+        w, said = self.w, "클로드 코드 프로그램 실행해서, 새 채팅 화면을 열고, 3박4일 일본 여행지 추천과 일정을 짜서 알려 줘"
+        w.core.ask_agent = lambda t: self.fail("뒤에서 답만 만들면 안 된다")
+        self.assertEqual(w.split(said), [said])
+        w.spoken_command(said, None)
+        self.run_for(.6)
+        self.assertEqual(self.sent, [("code", "3박4일 일본 여행지 추천과 일정을 짜서 알려 줘")])
+        self.assertEqual(w.popup.past[0]["asked"], self.sent[0].request)
+        self.assertIn("후쿠오카", w.popup.past[0]["text"])
+        self.assertNotIn("일본", w.core.log_file.read_text(encoding="utf-8"))
+        self.assertFalse(w.can_do("클로드 코드 열고 새 채팅 열어서 어제 만든 보고서를"))      # 덜 끝난 말은 더 듣는다
+
+    def test_claude_request_is_heard_twice(self):
+        """보낼 글은 빠른 귀가 아니라 정확한 귀로 들은 것을 쓴다"""
+        w, wav = self.w, TMP / "c.wav"
+        wav.write_bytes(b"")
+        w.ear = holo.types.SimpleNamespace(precise=1, engine=1, running=True)
+        w.core.understand = lambda *a: w.events.put(("understood", (["클로드 코드 열고 새 채팅 열어서 일본 여행 일정 짜 줘", a[1]], None)))
+        w.spoken_command("클로드 코드 열고 새 채팅 열어서 일번 여행 일정 짜 줘", str(wav), whole=True)
+        self.assertEqual(self.sent, [])
+        for _ in range(5):
+            w.on_core(*w.events.get()) if not w.events.empty() else None
+            time.sleep(.05)
+            app.processEvents()
+        w.ear = None
+        self.run_for(.4)
+        self.assertEqual([a.request for a in self.sent], ["일본 여행 일정 짜 줘"])
+
+    def test_next_step_waits_for_the_window(self):
+        w, real, tops = self.w, holo.pcdo.top, [(1, False)]
+        holo.pcdo.top = lambda name: tops[0]
+        self.addCleanup(setattr, holo.pcdo, "top", real)
+        t = time.monotonic()
+        w.queue, w.coming = [holo.Step("저장해 줘")], (t, "메모장", 1, None)
+        w.next_step()
+        self.assertEqual(len(w.queue), 1)                  # 아직 앞 창이 그대로다
+        tops[0] = (2, True)
+        w.next_step()
+        w.coming = (*w.coming[:3], (2, t - 2))
+        w.next_step()
+        self.run_for(.3)
+        self.assertEqual(self.did, ["저장"])
+        tops[0] = (1, False)
+        w.scene.set_state("idle", "")
+        w.queue, w.coming = [holo.Step("저장해 줘")], (t - 30, "메모장", 1, None)
+        w.next_step()
+        self.assertEqual((w.queue, self.did), ([], ["저장"]))      # 창이 안 열리면 엉뚱한 창에 하지 않는다
+        w.queue = [holo.Step("저장해 줘")]
+        w.on_core("state", ("error", "확인 필요"))
+        self.assertEqual(w.queue, [])
 
     def test_unknown_ai_step_is_skipped(self):
         w, asked, said = self.w, [], []

@@ -56,6 +56,14 @@ class Do(unittest.TestCase):
             self.assertFalse(core.careful_step(step, "환율 좀 찾아봐"), step)
 
 
+class Own(unittest.TestCase):
+    def test_only_own_windows_are_left_out(self):
+        real = pcdo.pcinfo.handles
+        self.addCleanup(setattr, pcdo.pcinfo, "handles", real)
+        pcdo.pcinfo.handles = lambda: [(1, "pythonw", "자비스 대시보드"), (2, "claude", "자비스 — Claude"), (3, "excel", "자비스.xlsx")]
+        self.assertEqual([r[0] for r in pcdo.windows()], [2, 3])
+
+
 class Hold(unittest.TestCase):
     def go(self, frames, choice="ctrl+alt"):
         """frames: (시각, 눌린 키들)"""
