@@ -63,7 +63,7 @@ void uiWake() {
 
 static void layout(float *size, float *y) {
   bool text = bodyText()[0] || titleText()[0];
-  if (asking()) { *size = .56f; *y = 76; }
+  if (asking()) { *size = .56f; *y = 82; }
   else if (resting()) { *size = 1; *y = 172; }
   else if (text && (working() || (online && is("listening")))) { *size = 1; *y = 180; }      // 알아들은 말은 아래에 작게
   else if (text) { *size = .78f; *y = 122; }

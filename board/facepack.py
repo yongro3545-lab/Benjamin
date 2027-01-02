@@ -10,6 +10,9 @@
   <기분>_mid.png, _open.png    입을 반쯤, 크게 벌린 얼굴                     없어도 된다
   <기분>_prop.png              물음표, 별처럼 얼굴과 따로 움직일 소품         없어도 된다
 
+그림을 손대지 않고 그대로 보여 주려면 `--as-is` 를 붙인다. 이때는 <기분>.png 나 움직이는 <기분>.gif(10분의 1초에 한 장)를
+그대로 재생하고, 상태는 그림 바깥의 테두리 빛으로 알린다.
+
 눈과 입은 기본 얼굴과 다른 부분만 잘라 담는다. 남의 캐릭터 그림을 저장소에 올리지 않는다. Pillow 가 필요하다."""
 import struct
 import sys
@@ -36,10 +39,30 @@ def rgb565(image):
     return bytes(out)
 
 
-def build(folder):
+def clip(path):
+    """GIF 한 편: 색 256개와 장면들"""
+    from PIL import Image
+    gif = Image.open(path)
+    w, h, n = gif.size[0] & ~1, gif.size[1] & ~1, gif.n_frames
+    sheet = Image.new("RGB", (w, h * n))
+    for i in range(n):
+        gif.seek(i)
+        sheet.paste(gif.convert("RGB").crop((0, 0, w, h)), (0, h * i))
+    few = sheet.quantize(256, dither=Image.Dither.NONE)
+    colours = Image.new("RGB", (256, 1))
+    colours.putdata([tuple(c) for c in zip(*[iter((few.getpalette() + [0] * 768)[:768])] * 3)])
+    return w, h, n, rgb565(colours) + few.tobytes()
+
+
+def build(folder, as_is=False):
     from PIL import Image, ImageChops
     found = []
     for m, mood in enumerate(MOODS):
+        gif = Path(folder) / f"{mood}.gif"
+        if as_is and gif.exists():
+            w, h, n, data = clip(gif)
+            found.append((m, len(KINDS), (SIDE // 2 - w // 2, SIDE // 2 - h // 2, SIDE // 2 + w // 2, SIDE // 2 + h // 2), data, n))
+            continue
         for k, kind in enumerate(KINDS):
             path = Path(folder) / f"{mood}{kind}.png"
             if not path.exists():
@@ -58,20 +81,21 @@ def build(folder):
             if not box:
                 raise SystemExit(f"{path.name}: 빈 그림입니다.")
             box = (max(0, box[0] - 2), max(0, box[1] - 2), min(SIDE, box[2] + 2), min(SIDE, box[3] + 2))
-            found.append((m, k, box, rgb565(image.crop(box))))
+            found.append((m, k, box, rgb565(image.crop(box)), 0))
     at, table, pixels = 16 + 16 * len(found), b"", b""
-    for m, k, (x0, y0, x1, y1), data in found:
-        table += struct.pack("<BBhhhhHI", m, k, x0 - SIDE // 2, y0 - SIDE // 2, x1 - x0, y1 - y0, 0, at + len(pixels))
+    for m, k, (x0, y0, x1, y1), data, frames in found:
+        table += struct.pack("<BBhhhhHI", m, k, x0 - SIDE // 2, y0 - SIDE // 2, x1 - x0, y1 - y0, frames, at + len(pixels))
         pixels += data
-    rest = struct.pack("<HH", len(found), 0) + table + pixels
+    rest = struct.pack("<HH", len(found), as_is) + table + pixels
     if 12 + len(rest) > ROOM:
         raise SystemExit("그림이 너무 큽니다.")
     return b"BFP1" + struct.pack("<II", 12 + len(rest), checksum(rest)) + rest
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    args = [a for a in sys.argv[1:] if a != "--as-is"]
+    if len(args) != 2:
         raise SystemExit(__doc__)
-    pack = build(sys.argv[1])
-    Path(sys.argv[2]).write_bytes(pack)
+    pack = build(args[0], "--as-is" in sys.argv)
+    Path(args[1]).write_bytes(pack)
     print(f"{len(pack):,} 바이트")

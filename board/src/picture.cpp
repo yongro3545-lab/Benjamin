@@ -12,11 +12,12 @@
 #include <stdio.h>
 #endif
 
-enum Kind : uint8_t { HEAD, HALF, SHUT, MID, OPEN, PROP, KINDS };     // 얼굴, 눈 반쯤, 눈 감음, 입 반쯤, 입 크게, 소품
-struct __attribute__((packed)) Entry { uint8_t mood, kind; int16_t x, y, w, h; uint16_t spare; uint32_t at; };   // x, y: 얼굴 칸 가운데에서 잰 왼쪽 위
-struct __attribute__((packed)) Top { char magic[4]; uint32_t size, sum; uint16_t count, spare; };
-struct Layer { int w = 0, h = 0; float x = 0, y = 0; const uint16_t *px = nullptr; };    // x, y: 그림 가운데의 자리
+enum Kind : uint8_t { HEAD, HALF, SHUT, MID, OPEN, PROP, CLIP, KINDS };     // 얼굴, 눈 반쯤, 눈 감음, 입 반쯤, 입 크게, 소품, 장면 묶음
+struct __attribute__((packed)) Entry { uint8_t mood, kind; int16_t x, y, w, h; uint16_t frames; uint32_t at; };   // x, y: 얼굴 칸 가운데에서 잰 왼쪽 위
+struct __attribute__((packed)) Top { char magic[4]; uint32_t size, sum; uint16_t count, asIs; };
+struct Layer { int w = 0, h = 0; float x = 0, y = 0; const uint16_t *px = nullptr; int frames = 0; };    // x, y: 그림 가운데의 자리
 static Layer layers[M_COUNT][KINDS];
+static bool asIs = false;                                    // 그림을 손대지 않고 그대로 보인다
 static const uint32_t ROOM = 0x360000;
 static const int N = FACE_N;
 
@@ -57,13 +58,17 @@ bool pictureBegin() {
   for (int i = 0; i < t->count; i++) {
     const Entry &q = e[i];
     if (q.mood >= M_COUNT || q.kind >= KINDS || q.w < 2 || q.h < 2 || q.w > N || q.h > N || q.at % 2 ||
-        q.at > t->size || (uint32_t)q.w * q.h * 2 > t->size - q.at) continue;
+        q.at > t->size || (q.kind == CLIP && (!q.frames || q.frames > 600))) continue;
+    uint64_t need = q.kind == CLIP ? 512 + (uint64_t)q.w * q.h * q.frames : q.w * q.h * 2;
+    if (need > t->size - q.at) continue;
     Layer &l = layers[q.mood][q.kind];
     l.w = q.w; l.h = q.h;
     l.x = q.x + q.w / 2.0f; l.y = q.y + q.h / 2.0f;
     l.px = (const uint16_t *)(all + q.at);
+    l.frames = q.frames;
   }
-  for (auto &m : layers) if (!m[HEAD].px) { free(all); memset((void *)layers, 0, sizeof layers); return false; }
+  asIs = t->asIs;
+  for (auto &m : layers) if (!m[HEAD].px && !(asIs && m[CLIP].px)) { free(all); memset((void *)layers, 0, sizeof layers); return false; }
   return true;
 }
 
@@ -105,6 +110,48 @@ static void stamp(uint16_t *out, const Layer &l, const Pose &p, bool over) {
   }
 }
 
+// 장면 묶음(색표 256개 + 장면마다 한 점에 한 바이트)에서 한 장을 늘여 찍는다
+static void play(uint16_t *out, const Layer &l, int frame, float size) {
+  const uint8_t *src = (const uint8_t *)(l.px + 256) + frame * l.w * l.h;
+  int w = l.w * size, h = l.h * size, x0 = (N - w) / 2, y0 = (N - h) / 2, step = 65536 / size;
+  for (int y = y0 < 0 ? -y0 : 0; y < h && y + y0 < N; y++) {
+    int v = y * step;
+    if (v >= (l.h - 1) << 16) break;
+    const uint8_t *q = src + (v >> 16) * l.w;
+    uint32_t fv = (v >> 11) & 31;
+    for (int x = x0 < 0 ? -x0 : 0; x < w && x + x0 < N; x++) {
+      int u = x * step;
+      if (u >= (l.w - 1) << 16) break;
+      const uint8_t *a = q + (u >> 16);
+      uint32_t fu = (u >> 11) & 31;
+      uint32_t t = (wide(l.px[a[0]]) * (32 - fu) + wide(l.px[a[1]]) * fu) >> 5 & 0x07E0F81F;
+      uint32_t b = (wide(l.px[a[l.w]]) * (32 - fu) + wide(l.px[a[l.w + 1]]) * fu) >> 5 & 0x07E0F81F;
+      uint32_t m = (t * (32 - fv) + b * fv) >> 5 & 0x07E0F81F;
+      out[(y + y0) * N + x + x0] = m | m >> 16;
+    }
+  }
+}
+
+// 그림 바깥을 두르는 빛. 네 귀가 둥글다
+static void frameLight(uint16_t *out, float half, const uint8_t *rgb, float power) {
+  const float round = 34, fade = 9;
+  int a = N / 2 - half, b = N / 2 + half;
+  for (int y = a < 0 ? 0 : a; y < b && y < N; y++)
+    for (int x = a < 0 ? 0 : a; x < b && x < N; x++) {
+      float dx = fabsf(x + .5f - N / 2), dy = fabsf(y + .5f - N / 2), cx = dx - (half - round), cy = dy - (half - round), d;
+      if (half - dx > fade + 1 && half - dy > fade + 1 && !(cx > 0 && cy > 0)) { if (cx <= 0) x = fmaxf(x, N / 2 + half - round - 2); continue; }
+      d = cx > 0 && cy > 0 ? round - sqrtf(cx * cx + cy * cy) : fminf(half - dx, half - dy);
+      if (d < 0 || d > fade) continue;
+      float v = d < 3 ? 1 : 1 - (d - 3) / (fade - 3);
+      v *= v * power;
+      uint16_t &o = out[y * N + x];
+      int r = (o >> 11) + (int)(rgb[0] * v) / 8, g = (o >> 5 & 63) + (int)(rgb[1] * v) / 4, l = (o & 31) + (int)(rgb[2] * v) / 8;
+      o = (r > 31 ? 31 : r) << 11 | (g > 63 ? 63 : g) << 5 | (l > 31 ? 31 : l);
+    }
+}
+
+static void plain(uint16_t *out, Mood m, float s, float t, float scale);
+
 static float wave(float t, float period) { return sinf(t * 6.2832f / period); }
 static float ease(float x) { return x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x); }
 
@@ -113,6 +160,7 @@ void pictureDraw(uint16_t *out, Mood m, float s, float t, float scale) {
   static const float BLINK[] = {1.9f, 4.6f, 4.95f, 8.3f};    // 11초마다 되풀이
   if (m != shown) { before = shown; shown = m; }
   memset(out, 0, N * N * 2);
+  if (asIs) return plain(out, m, s, t, scale);
   Pose h;
   Kind eye = HEAD, lip = HEAD;
   float beat = fmodf(t, 11);
@@ -172,4 +220,20 @@ void pictureDraw(uint16_t *out, Mood m, float s, float t, float scale) {
     stamp(out, prop, p, true);
   } else if (m == M_DONE) loose(0, -3 * fabsf(wave(t, 1.4f)), .95f + .10f * wave(t, .9f), .75f + .25f * wave(t, .7f), .05f * wave(t, 1.8f));
   else loose(0, -5 * fabsf(wave(t, 1.3f)), 1 + .05f * wave(t, .65f), 1, .10f * wave(t, 1.3f));
+}
+
+// 준 그림을 그대로 보인다. 그림은 움직이거나 고치지 않고, 상태는 바깥 테두리 빛으로 알린다
+static void plain(uint16_t *out, Mood m, float s, float t, float scale) {
+  static const uint8_t LIGHT[M_COUNT][3] = {{0, 0, 0}, {0, 0, 0}, {30, 190, 255}, {165, 110, 255}, {30, 190, 255},
+                                            {40, 230, 220}, {255, 180, 40}, {70, 230, 130}, {255, 60, 50}};
+  const Layer &l = layers[m][CLIP].px ? layers[m][CLIP] : layers[m][HEAD];
+  if (l.frames) play(out, l, (int)(s * 10) % l.frames, scale * (N - 24) / (l.w > l.h ? l.w : l.h));
+  else {
+    Pose p;
+    p.x = l.x * scale; p.y = l.y * scale; p.sx = p.sy = scale;
+    stamp(out, l, p, false);
+  }
+  if (m == M_SLEEP || m == M_IDLE) return;
+  float power = m == M_SPEAK ? .35f + .6f * fabsf(sinf(t * 9) * cosf(t * 5.3f)) : .6f + .35f * wave(t, m == M_LISTEN ? 1.1f : 2);
+  frameLight(out, N / 2.0f * scale, LIGHT[m], power * ease(s / .3f));
 }

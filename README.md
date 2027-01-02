@@ -96,6 +96,12 @@ python board/facepack.py board/lucy board/lucy.bin
 python -m esptool --port COM3 write-flash 0xC90000 board/lucy.bin
 ```
 
+내가 가진 그림이나 GIF를 손대지 않고 그대로 띄울 수도 있습니다. 폴더에 `idle.png`, `listen.gif`처럼 상태 이름으로 넣고 `--as-is`를 붙여 묶습니다. 상태는 그림 바깥 테두리 빛으로 보입니다. 이런 개인 그림은 저장소에 올리지 않습니다.
+
+```
+python board/facepack.py --as-is <그림 폴더> my.bin
+```
+
 펌웨어 소스는 `board` 폴더에 있고 `pio run`으로 만듭니다. 글꼴은 Noto Sans CJK KR(SIL Open Font License 1.1)에서 변환했습니다.
 
 ## 메모리
