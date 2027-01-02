@@ -1001,6 +1001,8 @@ class Hologram(QWidget):
                 self.shot()
             else:
                 self.set_ghost(True)
+                if d.kind == "open" and self.queue:
+                    self.coming = (time.monotonic(), d.label.split()[0], pcdo.top("")[0], None)
                 self.core.submit(self.pc_do, d)
         elif re.fullmatch(r"(자비스|벤자민|자가|프로그램|기능|마이크)?(를|을)?(자가)?진단(을|를|결과)?(해|시작해|시작|보여|알려)?(줘|주세요|봐)?", t):
             self.core.submit(self.diagnose)

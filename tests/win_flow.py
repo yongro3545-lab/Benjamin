@@ -30,7 +30,7 @@ def run(sec, done):
 # 1. 프로그램을 연 뒤 창이 앞에 나올 때까지 기다렸다가 다음 일
 before = {r[0] for r in pcdo.windows()}
 real, did = pcdo.run, []
-pcdo.run = lambda d: did.append((d.label, [(r[1], r[2]) for r in pcdo.windows()][:1])) or "했습니다."
+pcdo.run = lambda d: real(d) if d.kind == "open" else did.append((d.label, [(r[1], r[2]) for r in pcdo.windows()][:1])) or "했습니다."
 w.queue = [holo.Step("전체 선택해 줘")]
 w.command("그림판 열어 줘")
 print("그림판 다음 단계", run(25, lambda: did or not w.queue), did, flush=True)
