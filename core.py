@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import brain
+import claudeapp
 import pcdo
 import share
 
@@ -120,6 +121,8 @@ def fits(keyword, said):
 
 def careful_step(step, said):
     """AI 가 정한 일 중 먼저 승인받을 것. 검색은 사용자가 말한 낱말만 쓸 때 바로 한다"""
+    if ask := claudeapp.parse(step):
+        return bool(ask.request)
     d = pcdo.parse(step)
     if d:
         return d.ask or d.kind in ("type", "close", "shot", "click") or d.kind == "keys" and d.label in ("저장", "붙여 넣기", "잘라 내기", "엔터", "한 글자 지우기", "탭 닫기", "되돌리기")

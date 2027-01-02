@@ -33,6 +33,7 @@ from PySide6.QtWidgets import QApplication, QFileIconProvider, QHBoxLayout, QLin
 import agenda
 import board
 import buttons
+import claudeapp
 import extra
 import core as C
 from gesture import HandCamera
@@ -842,6 +843,7 @@ class Hologram(QWidget):
         self.busy_since, self.paint_ms, self.awake, self.last_talk = 0.0, 8.0, False, 0.0
         self.asking, self.queue, self.last_run, self.strict, self.follow_until = None, [], None, False, 0.0
         self.missed, self.dictating, self.alerts, self.files_seen = collections.deque(maxlen=12), None, [], None
+        self.claude_said, self.claude_turn, self.coming = [], 0, None      # Claude 창에 시킨 일의 답, 마지막으로 시킨 번호, 열리기를 기다리는 프로그램
         self.pill = Pill(lambda: self.ear.level if self.ear else 0.0)
         self.typing, self.free, self.free_at, self.key_up = False, None, 0.0, 0.0      # 받아쓰기 키를 누르고 있는지, 이어서 받아쓰는 창, 마지막으로 적은 때
         self.writer = writing.Writer(self.hear_well, lambda *a: self.events.put(("writer", a)))
@@ -1004,6 +1006,9 @@ class Hologram(QWidget):
             C.save_settings(self.s)
             self.scene.set_state("done", "날씨 지역")
             self.say(f"{place}, 기억했습니다. 지역을 말하지 않으면 {place} 날씨를 알려 드리겠습니다.")
+        elif ask := claudeapp.parse(text):
+            self.set_ghost(True)
+            self.core.submit(self.claude_do, ask)
         elif d := pcdo.parse(text):
             if d.kind == "shot":
                 self.shot()
@@ -1107,7 +1112,9 @@ class Hologram(QWidget):
                 self.say("아직 주소가 없습니다. 화면에 주소를 한 번만 등록해 주세요.")
         elif (m := OPEN.fullmatch(text.strip())) and "현황판" not in t and (app := find_app(m[1])):
             try:
+                before = pcdo.top("")[0] if self.queue else None
                 os.startfile(app)
+                self.coming = (time.monotonic(), m[1], before, None) if self.queue else None
                 self.scene.set_state("done", "프로그램을 열었습니다")
                 self.say(f"{m[1].strip()}, 열었습니다.")
             except OSError:
@@ -1123,12 +1130,38 @@ class Hologram(QWidget):
         t = c.replace(" ", "")
         if writing.starts(text) or writing.again(text):
             return True
+        if ask := claudeapp.parse(text):
+            return not (ask.request and unfinished(text))      # 요청이 아직 덜 끝났으면 이어서 듣는다
         if c != phrases.repair(text) or self.known(c) or pcdo.parse(c) or weather.home(c) or self.learner.nearest(c)[1] >= .88 or extra.calc(c):
             return True
         if re.search(r"(검색|찾아|추가|등록|취소|키워|올려|줄여|낮춰|음소거|잠가|알려|알람)(해)?(줘|주세요)", t) and re.search(r"검색|파일|일정|알림|소리|볼륨|뒤에|시에|분에", t):
             return True
         m = OPEN.fullmatch(c.strip())
         return bool(m and (self.site(m[1]) is not None or find_app(m[1])))
+
+    def claude_do(self, ask):
+        """Claude 프로그램에 새 채팅을 열어 요청을 보내고, 답은 뒤에서 기다린다 (작업 쪽 흐름에서 실행)"""
+        name = "Claude Code" if ask.place == "code" else "Claude"
+        self.core.emit("state", ("acting", f"{name}를 열고 있습니다"))
+        since = time.time()
+        did = claudeapp.start(ask, stop=lambda: self.core.stopped)
+        self.core.log("claude", place=ask.place, did=did)      # 요청한 글은 남기지 않는다
+        if did == "stopped":
+            return ""
+        self.core.ok = True
+        if did == "ready":
+            return f"{name}를 열었지만 보내지 못했습니다. {name} 창에서 글을 확인하고 Enter를 눌러 주세요."
+        if did == "opened":
+            self.events.put(("did", f"{name} 새 채팅을 열었습니다."))
+        elif ask.place == "code":
+            self.claude_turn += 1
+            turn = self.claude_turn                            # 새로 시키면 앞의 것은 기다리지 않는다
+            threading.Thread(target=claudeapp.wait_answer, daemon=True,
+                             args=(ask.request, since, lambda kind, text: self.events.put(("claude", (kind, ask.request, text))), lambda: self.claude_turn != turn)).start()
+            self.events.put(("did", "Claude Code에 보냈습니다. 답이 나오면 알려 드리겠습니다."))
+        else:
+            self.events.put(("did", "Claude에 보냈습니다. 답은 Claude 창에 나옵니다."))
+        return ""
 
     def pc_do(self, d):
         """창 바꾸기, 입력, 단축키 (작업 쪽 흐름에서 실행)"""
@@ -1195,6 +1228,23 @@ class Hologram(QWidget):
 
     def next_step(self):
         """앞의 일이 끝나고 말도 마쳤으면 다음 일을 한다"""
+        if self.coming and self.queue:                     # 방금 연 프로그램의 창이 앞에 나온 뒤에 이어서 한다
+            since, name, before, seen = self.coming
+            now, top = time.monotonic(), pcdo.top(name)
+            if top[0] and (top[0] != before or top[1] and now - since > 5):      # 새 창이 앞에 나왔거나, 이미 열려 있던 그 프로그램이 앞에 있다
+                if seen and seen[0] == top[0] and now - seen[1] > 1:      # 잠깐 떴다 사라지는 시작 그림이 아니다
+                    self.coming = None
+                else:
+                    if not seen or seen[0] != top[0]:
+                        self.coming = (since, name, before, (top[0], now))
+                    return
+            elif now - since < 20:
+                return
+            else:
+                self.coming, self.queue = None, []
+                self.say("프로그램 창이 열리지 않아 나머지는 하지 않았습니다.")
+                return
+        self.coming = None
         if (self.queue and not self.core.busy.locked() and not self.confirm and not self.waiting and not self.scene.speaking
                 and not (self.voice and self.voice.speaking) and self.scene.state not in ("thinking", "acting", "listening")):
             step = self.queue.pop(0)
@@ -1492,6 +1542,14 @@ class Hologram(QWidget):
                 self.routine(r)
                 return
         self.settle()
+        if self.claude_said:
+            request, text = self.claude_said.pop(0)
+            self.appear()
+            self.scene.celebrate()
+            self.scene.set_state("done", "Claude Code가 답했습니다")
+            self.asked, self.found = request, ("Claude Code의 답", text)
+            self.say(C.brain.plain(text))
+            return
         if self.alerts:
             self.appear()
             self.scene.celebrate()
@@ -1713,6 +1771,8 @@ class Hologram(QWidget):
     def split(self, text):
         """'메일 정리하고 일정 알려 줘'처럼 이어 말한 지시를 나눈다. 하나라도 모르는 말이면 나누지 않는다"""
         whole_text = text
+        if claudeapp.parse(text):
+            return [text]
         if pcdo.parse(text) or re.match(r"\s*(메모|할\s*일\s*(추가|에)|일정\s*추가|인계|검색)", text):
             return [text]
         for a, b in (("열고", "열어 줘"), ("켜고", "켜 줘"), ("닫고", "닫아 줘"), ("띄우고", "띄워 줘"), ("내리고", "내려 줘"), ("줄이고", "줄여 줘"), ("키우고", "키워 줘"), ("붙이고", "붙여 줘"), ("넣고", "넣어 줘"), ("가져오고", "가져와 줘")):
@@ -1835,7 +1895,8 @@ class Hologram(QWidget):
             sound = C.samples(wav) if wav else None
         except (OSError, ValueError, EOFError):
             sound = None
-        if self.run_known(text, [text], None if over else sound):      # 끝말이 섞인 소리로는 내 발음을 배우지 않는다
+        sure = not (wav and claudeapp.parse(text) and self.ear and getattr(self.ear, "precise", None) and self.s["precise"])      # Claude 에 보낼 글은 더 정확한 귀로 다시 듣고 보낸다
+        if sure and self.run_known(text, [text], None if over else sound):      # 끝말이 섞인 소리로는 내 발음을 배우지 않는다
             self.drop(wav)
         elif wav:
             self.strict = strict
@@ -2447,6 +2508,8 @@ class Hologram(QWidget):
         s = self.scene
         if kind == "state":
             s.set_state(*d)
+            if d[0] == "error" and self.queue and isinstance(self.queue[0], Step):      # 앞의 일이 안 되었으면 이어지는 일은 엉뚱한 곳에 하게 된다
+                self.queue = []
         elif kind == "heard":
             self.note(d, me=True)
         elif kind == "report":
@@ -2490,6 +2553,12 @@ class Hologram(QWidget):
             self.panel.rep.appendPlainText(d)
         elif kind == "alert":
             self.alerts.append(d)
+        elif kind == "claude":                           # Claude 창에 시킨 일: 다른 일을 하는 중이면 끝난 뒤에 알린다
+            if d[0] == "answer":
+                self.claude_said.append(d[1:])
+            else:
+                self.alerts.append(d[2])
+            self.remind()
         elif kind == "brief":
             if self.voice:
                 self.voice.say(d)
