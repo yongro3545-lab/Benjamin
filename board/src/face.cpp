@@ -8,7 +8,7 @@
 
 struct V2 { float x, y; };
 FaceStyle faceStyle = F_PICTURE;
-static bool pictures = false;                                // 내 그림 묶음이 있는가
+static bool pictures = false;                                // 루시 그림이 들어 있는가
 int faceFast = 0;                                            // 빠른 메모리에 잡힌 장수 (0~2)
 #ifdef ARDUINO
   #include <esp_heap_caps.h>

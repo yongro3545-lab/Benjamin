@@ -72,7 +72,7 @@ start.bat
 
 ## 책상 위 보드
 
-작은 터치 보드(Waveshare ESP32-S3-Touch-AMOLED-1.64)를 USB로 꽂으면 저절로 이어집니다. 홀로그램 헬멧 얼굴, 답의 요점, 시계가 보입니다. 지금 무엇을 하는지는 글자 대신 몸짓으로 알립니다: 듣는 중에는 눈을 크게 뜨고 귀로 소리 물결이 모이고, 생각 중에는 생각 풍선의 점이 튀고, 일하는 중에는 톱니가 돕니다. 승인을 기다리면 황금빛 물음표, 마치면 웃는 눈과 체크, 오류는 붉은빛입니다. 이 헬멧은 `board/src/face.cpp`가 계산해 그리며 그림 파일을 쓰지 않습니다. 내 그림으로 바꿀 수도 있습니다(아래). 다음을 할 수 있습니다.
+작은 터치 보드(Waveshare ESP32-S3-Touch-AMOLED-1.64)를 USB로 꽂으면 저절로 이어집니다. 3D로 그린 벤자민 루시(Benjamin Lucy)의 얼굴, 답의 요점, 시계가 보입니다. 지금 무엇을 하는지는 글자 대신 몸짓으로 알립니다: 듣는 중에는 귀로 소리 물결이 모이고, 생각 중에는 방울이 떠오르고, 일하는 중에는 톱니가 돌고, 말할 때는 입이 움직입니다. 승인을 기다리면 물음표, 마치면 웃는 눈과 별과 윙크, 오류는 눈물과 느낌표입니다. 얼굴을 길게 누르면 홀로그램 헬멧으로 바뀝니다. 다음을 할 수 있습니다.
 
 - **얼굴을 누르기**(또는 BOOT 단추): 이름을 부르지 않아도 듣기 시작합니다.
 - **승인 / 취소:** 보드에 보이는 그 요청에만 통합니다. 글이 길면 잘려 보이니 전체 내용은 PC 화면에서 확인하세요.
@@ -86,14 +86,14 @@ start.bat
 
 ```
 python -m esptool --port COM3 read-flash 0 0x1000000 factory-backup.bin
-python -m esptool --port COM3 write-flash 0 board/benjamin-board.bin
+python -m esptool --port COM3 write-flash 0 board/benjamin-board.bin 0xC90000 board/lucy.bin
 ```
 
-**내 그림 얼굴:** 기분마다 그린 그림을 `board/facepack.py`로 묶어 따로 올리면 헬멧 대신 그 그림이 눈을 깜빡이고 움직입니다. 얼굴을 길게 누르면 내 그림과 헬멧이 바뀝니다. 그림은 내 PC와 보드에만 두고 저장소에는 올리지 않습니다. `benjamin-board.bin`을 다시 올려도 그림은 남습니다.
+루시의 그림은 `board/lucy`에 있고 직접 디자인해 Blender로 그렸습니다. 그림을 고치면 이렇게 얼굴만 다시 올립니다.
 
 ```
-python board/facepack.py 그림폴더 faces.bin
-python -m esptool --port COM3 write-flash 0xC90000 faces.bin
+python board/facepack.py board/lucy board/lucy.bin
+python -m esptool --port COM3 write-flash 0xC90000 board/lucy.bin
 ```
 
 펌웨어 소스는 `board` 폴더에 있고 `pio run`으로 만듭니다. 글꼴은 Noto Sans CJK KR(SIL Open Font License 1.1)에서 변환했습니다.

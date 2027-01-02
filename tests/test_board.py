@@ -128,7 +128,7 @@ class Test(unittest.TestCase):
 
 
 class FacePackTests(unittest.TestCase):
-    """내 그림을 묶는 board/facepack.py"""
+    """얼굴 그림을 묶는 board/facepack.py"""
 
     def setUp(self):
         try:
@@ -150,16 +150,20 @@ class FacePackTests(unittest.TestCase):
         for m in self.tool.MOODS:
             self.draw(m, (100, 120, 180, 160))
         self.draw("ask_prop", (200, 10, 220, 30))
+        both = self.image.open(Path(self.dir.name) / "idle.png")
+        both.paste((0, 255, 0), (120, 130, 140, 140))
+        both.save(Path(self.dir.name) / "idle_shut.png")
         pack = self.tool.build(self.dir.name)
         magic, size, total, count, _ = struct.unpack_from("<4sIIHH", pack)
-        self.assertEqual((magic, size, count), (b"BFP1", len(pack), 10))
+        self.assertEqual((magic, size, count), (b"BFP1", len(pack), 11))
         self.assertEqual(total, self.tool.checksum(pack[12:]))
         rows = [struct.unpack_from("<BBhhhhHI", pack, 16 + 16 * i) for i in range(count)]
-        self.assertEqual(rows[0][:6], (0, 0, -41, -21, 82, 42))
-        self.assertIn((6, 2), [r[:2] for r in rows])
+        self.assertEqual(rows[0][:6], (0, 0, -42, -22, 84, 44))
+        self.assertIn((6, 5), [r[:2] for r in rows])
+        self.assertIn((1, 2, -22, -12, 24, 14), [r[:6] for r in rows])     # 눈은 달라진 곳만 담는다
         for r in rows:
             self.assertLessEqual(r[7] + r[4] * r[5] * 2, len(pack))
-        self.assertEqual(struct.unpack_from("<H", pack, rows[0][7] + (82 + 1) * 2)[0], 0xF800)
+        self.assertEqual(struct.unpack_from("<H", pack, rows[0][7] + (84 * 2 + 2) * 2)[0], 0xF800)
 
     def test_missing_or_wrong_size(self):
         with self.assertRaises(SystemExit):

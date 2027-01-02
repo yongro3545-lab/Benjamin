@@ -1,21 +1,22 @@
 # -*- coding: utf-8 -*-
-"""내 그림으로 보드 얼굴 묶음을 만든다.
+"""보드 얼굴 묶음을 만든다. 기본 얼굴은 직접 디자인한 벤자민 루시(lucy 폴더)다.
 
-  python facepack.py 그림폴더 faces.bin
-  python -m esptool --port COM3 write-flash 0xC90000 faces.bin
+  python facepack.py lucy lucy.bin
+  python -m esptool --port COM3 write-flash 0xC90000 lucy.bin
 
-그림폴더에는 바탕이 검은 280×280 PNG 를 넣는다. 이름은 기분이다(아홉 개 모두 필요):
+폴더에는 바탕이 검은 280×280 PNG 를 넣는다. 이름은 기분이다(아홉 개 모두 필요):
   sleep idle listen think act speak ask done error
-  <기분>_alt.png   눈을 감은 모습(말하기는 입을 다문 모습, 완료는 윙크)   없어도 된다
-  <기분>_prop.png  물음표, 별처럼 얼굴과 따로 움직일 소품                없어도 된다
+  <기분>_half.png, _shut.png   눈을 반쯤, 다 감은 얼굴(done_shut 은 윙크)     없어도 된다
+  <기분>_mid.png, _open.png    입을 반쯤, 크게 벌린 얼굴                     없어도 된다
+  <기분>_prop.png              물음표, 별처럼 얼굴과 따로 움직일 소품         없어도 된다
 
-그림은 이 PC 와 보드에만 남는다. 남의 그림을 저장소에 올리지 않는다. Pillow 가 필요하다."""
+눈과 입은 기본 얼굴과 다른 부분만 잘라 담는다. 남의 캐릭터 그림을 저장소에 올리지 않는다. Pillow 가 필요하다."""
 import struct
 import sys
 from pathlib import Path
 
 MOODS = ["sleep", "idle", "listen", "think", "act", "speak", "ask", "done", "error"]
-KINDS = ["", "_alt", "_prop"]
+KINDS = ["", "_half", "_shut", "_mid", "_open", "_prop"]
 SIDE, ROOM = 280, 0x360000
 
 
@@ -36,7 +37,7 @@ def rgb565(image):
 
 
 def build(folder):
-    from PIL import Image
+    from PIL import Image, ImageChops
     found = []
     for m, mood in enumerate(MOODS):
         for k, kind in enumerate(KINDS):
@@ -49,10 +50,14 @@ def build(folder):
             if image.size != (SIDE, SIDE):
                 raise SystemExit(f"{path.name}: {SIDE}×{SIDE} 그림이어야 합니다.")
             image = Image.alpha_composite(Image.new("RGBA", image.size, "black"), image.convert("RGBA")).convert("RGB")
-            box = image.convert("L").point(lambda v: 255 if v > 8 else 0).getbbox()
+            if not kind:
+                head = image
+            part = kind in ("_half", "_shut", "_mid", "_open")
+            seen = ImageChops.difference(image, head) if part else image
+            box = seen.convert("L").point(lambda v: 255 if v > (12 if part else 8) else 0).getbbox()
             if not box:
                 raise SystemExit(f"{path.name}: 빈 그림입니다.")
-            box = (max(0, box[0] - 1), max(0, box[1] - 1), min(SIDE, box[2] + 1), min(SIDE, box[3] + 1))
+            box = (max(0, box[0] - 2), max(0, box[1] - 2), min(SIDE, box[2] + 2), min(SIDE, box[3] + 2))
             found.append((m, k, box, rgb565(image.crop(box))))
     at, table, pixels = 16 + 16 * len(found), b"", b""
     for m, k, (x0, y0, x1, y1), data in found:

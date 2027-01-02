@@ -126,7 +126,7 @@ static void onFace(lv_event_t *) {
   if (!asking() && !working()) uiPress("talk");
 }
 
-static void onHold(lv_event_t *) {                           // 길게 누르면 내 그림과 헬멧을 바꾼다
+static void onHold(lv_event_t *) {                           // 길게 누르면 루시와 헬멧을 바꾼다
   faceStyle = faceStyle == F_PICTURE ? F_HELMET : F_PICTURE;
   saveStyle(faceStyle);
 }

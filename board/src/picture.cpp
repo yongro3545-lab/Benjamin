@@ -1,5 +1,5 @@
-// 내 그림 얼굴: 플래시에 따로 올린 그림 묶음(tools: board/facepack.py)을 읽어 기분마다 움직여 보여 준다.
-// 그림은 이 저장소에 들어 있지 않다. 묶음이 없으면 홀로그램 헬멧을 그린다
+// 벤자민 루시: 미리 그린 3D 얼굴 조각(board/lucy, board/facepack.py 로 묶음)을 플래시에서 읽어 기분마다 움직인다.
+// 묶음이 없으면 홀로그램 헬멧을 그린다
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
@@ -12,7 +12,7 @@
 #include <stdio.h>
 #endif
 
-enum Kind : uint8_t { HEAD, ALT, PROP, KINDS };
+enum Kind : uint8_t { HEAD, HALF, SHUT, MID, OPEN, PROP, KINDS };     // 얼굴, 눈 반쯤, 눈 감음, 입 반쯤, 입 크게, 소품
 struct __attribute__((packed)) Entry { uint8_t mood, kind; int16_t x, y, w, h; uint16_t spare; uint32_t at; };   // x, y: 얼굴 칸 가운데에서 잰 왼쪽 위
 struct __attribute__((packed)) Top { char magic[4]; uint32_t size, sum; uint16_t count, spare; };
 struct Layer { int w = 0, h = 0; float x = 0, y = 0; const uint16_t *px = nullptr; };    // x, y: 그림 가운데의 자리
@@ -67,23 +67,21 @@ bool pictureBegin() {
   return true;
 }
 
-struct Pose { float x = 0, y = 0, sx = 1, sy = 1, turn = 0, alpha = 1; bool mirror = false; };
+struct Pose { float x = 0, y = 0, sx = 1, sy = 1, turn = 0, alpha = 1; };
 
-static const uint32_t CHANNEL[] = {0x07E00000, 0xF800, 0x1F};
 static inline uint32_t wide(uint16_t c) { return (c | (uint32_t)c << 16) & 0x07E0F81F; }
 
-// 그림을 돌리고 늘여서 찍는다. 검은 점은 비어 있는 곳이고, 겹치면 채널마다 밝은 쪽이 남는다
+// 그림을 돌리고 늘여서 찍는다. 검은 점은 비어 있는 곳이다
 static void stamp(uint16_t *out, const Layer &l, const Pose &p, bool over) {
   if (!l.px || p.alpha < .03f || p.sx < .02f || p.sy < .02f) return;
   float c = cosf(p.turn), s = sinf(p.turn), hw = l.w * p.sx / 2, hh = l.h * p.sy / 2;
   float cx = N / 2.0f + p.x, cy = N / 2.0f + p.y, rx = fabsf(c) * hw + fabsf(s) * hh, ry = fabsf(s) * hw + fabsf(c) * hh;
   int x0 = fmaxf(0, floorf(cx - rx)), x1 = fminf(N, ceilf(cx + rx)), y0 = fmaxf(0, floorf(cy - ry)), y1 = fminf(N, ceilf(cy + ry));
-  float flip = p.mirror ? -1 : 1;
-  int ux = c / p.sx * flip * 65536, vx = -s / p.sy * 65536, a = p.alpha * 32;
+  int ux = c / p.sx * 65536, vx = -s / p.sy * 65536, a = p.alpha * 32;
   int maxU = (l.w - 1) << 16, maxV = (l.h - 1) << 16;
   for (int y = y0; y < y1; y++) {
     float dx = x0 + .5f - cx, dy = y + .5f - cy;
-    int u = ((c * dx + s * dy) / p.sx * flip + l.w / 2.0f - .5f) * 65536, v = ((c * dy - s * dx) / p.sy + l.h / 2.0f - .5f) * 65536;
+    int u = ((c * dx + s * dy) / p.sx + l.w / 2.0f - .5f) * 65536, v = ((c * dy - s * dx) / p.sy + l.h / 2.0f - .5f) * 65536;
     uint16_t *o = out + y * N + x0;
     for (int x = x0; x < x1; x++, o++, u += ux, v += vx) {
       if (u < 0 || v < 0 || u >= maxU || v >= maxV) continue;
@@ -94,10 +92,13 @@ static void stamp(uint16_t *out, const Layer &l, const Pose &p, bool over) {
       uint32_t b = (wide(q[l.w]) * (32 - fu) + wide(q[l.w + 1]) * fu) >> 5 & 0x07E0F81F;
       uint32_t m = (t * (32 - fv) + b * fv) >> 5 & 0x07E0F81F;
       if (a < 32) m = m * a >> 5 & 0x07E0F81F;
-      if (over && *o) {
-        uint32_t d = wide(*o), r = 0;
-        for (uint32_t k : CHANNEL) r |= (m & k) > (d & k) ? m & k : d & k;
-        m = r;
+      if (over && *o) {                                      // 소품은 밝기만큼 뒤를 가린다
+        uint32_t r = m >> 11 & 31, g = m >> 22 & 31, l = m & 31, k = r > g ? r : g;
+        k = (k > l ? k : l) * 5 / 4;
+        m += wide(*o) * (32 - (k > 32 ? 32 : k)) >> 5 & 0x07E0F81F;
+        if (m & 0x08000000) m = (m & ~0x08000000) | 0x07E00000;            // 넘친 칸은 가장 밝게
+        if (m & 0x00010000) m = (m & ~0x00010000) | 0xF800;
+        if (m & 0x20) m = (m & ~0x20) | 0x1F;
       }
       *o = m | m >> 16;
     }
@@ -113,46 +114,55 @@ void pictureDraw(uint16_t *out, Mood m, float s, float t, float scale) {
   if (m != shown) { before = shown; shown = m; }
   memset(out, 0, N * N * 2);
   Pose h;
-  bool alt = false;
+  Kind eye = HEAD, lip = HEAD;
   float beat = fmodf(t, 11);
-  for (float b : BLINK) alt |= beat > b && beat < b + .13f;
+  for (float b : BLINK)
+    if (beat > b && beat < b + .20f) eye = beat > b + .05f && beat < b + .14f ? SHUT : HALF;
   switch (m) {
-    case M_SLEEP:  h.y = 3 + 3 * wave(t, 5); h.sy = 1 + .012f * wave(t, 5); h.turn = .03f * wave(t, 10); alt = false; break;
+    case M_SLEEP:  h.y = 3 + 3 * wave(t, 5); h.sy = 1 + .012f * wave(t, 5); h.turn = .03f * wave(t, 10); eye = HEAD; break;
     case M_IDLE:   h.y = 2.5f * wave(t, 3.6f); h.turn = .035f * wave(t, 7); break;
-    case M_LISTEN: h.y = 1.5f * wave(t, 1.6f); h.turn = .05f + .03f * wave(t, 3.2f); h.sx = h.sy = 1 + .012f * wave(t, 1.6f); break;
-    case M_THINK:  h.turn = .07f * wave(t, 4); h.x = 4 * wave(t, 4); h.y = 2 * wave(t, 2); alt = false; break;
-    case M_ACT:    h.y = -2 - 3 * fabsf(wave(t, .9f)); h.turn = .03f * wave(t, 1.8f); break;
-    case M_SPEAK:  h.y = 2 * wave(t, .8f); h.turn = .035f * wave(t, 2.6f); alt = sinf(t * 21) + .8f * sinf(t * 13.3f) < -.15f; break;
-    case M_ASK:    h.turn = -.06f * ease(s / .4f) + .03f * wave(t, 2.4f); h.y = 2 * wave(t, 1.2f); break;
-    case M_DONE: {                                           // 폴짝 뛴 뒤 이따금 윙크
-      float hop = s < 1.5f ? fabsf(sinf(s * 6.2832f)) * (1 - s / 1.5f) : 0;
-      h.y = -16 * hop + 2 * wave(t, 2.4f); h.sy = 1 + .04f * hop; h.turn = .04f * wave(t, 2.4f);
-      alt = s > 1.8f && fmodf(s - 1.8f, 4) < 1.5f;
+    case M_LISTEN: h.y = 1.5f * wave(t, 1.6f); h.turn = .03f * wave(t, 3.2f); h.sx = h.sy = 1 + .012f * wave(t, 1.6f); break;
+    case M_THINK:  h.turn = .05f * wave(t, 4); h.x = 3 * wave(t, 4); h.y = 2 * wave(t, 2); break;
+    case M_ACT:    h.y = -3 * fabsf(wave(t, .9f)); h.turn = .025f * wave(t, 1.8f); break;
+    case M_SPEAK: {
+      float talk = sinf(t * 15) + .8f * sinf(t * 9.7f);      // 말소리처럼 들쑥날쑥하게
+      h.y = 2 * wave(t, .8f); h.turn = .035f * wave(t, 2.6f);
+      lip = talk > .75f ? OPEN : talk > -.35f ? MID : HEAD;
       break;
     }
-    default:       h.x = s < .5f ? 7 * sinf(s * 50) * (1 - s * 2) : 0; h.y = 3 * ease(s) + 1.5f * wave(t, 3); alt = false; break;
+    case M_ASK:    h.turn = -.04f * ease(s / .4f) + .03f * wave(t, 2.4f); h.y = 2 * wave(t, 1.2f); break;
+    case M_DONE: {                                           // 폴짝 뛴 뒤 이따금 윙크
+      float hop = s < 1.5f ? fabsf(sinf(s * 6.2832f)) * (1 - s / 1.5f) : 0;
+      h.y = -14 * hop + 2 * wave(t, 2.4f); h.sy = 1 + .04f * hop; h.turn = .035f * wave(t, 2.4f);
+      eye = s > 1.8f && fmodf(s - 1.8f, 4) < 1.3f ? SHUT : HEAD;
+      break;
+    }
+    default:       h.x = s < .5f ? 7 * sinf(s * 50) * (1 - s * 2) : 0; h.y = 3 * ease(s) + 1.5f * wave(t, 3); break;
   }
   if (before != M_COUNT && s < .22f) { float k = .07f * sinf(s / .22f * 3.1416f); h.sx += k; h.sy -= k; }   // 표정이 바뀔 때 말랑하게
   const Layer *set = layers[m];
-  const Layer &head = alt && set[ALT].px ? set[ALT] : set[HEAD], &prop = set[PROP];
+  const Layer &prop = set[PROP];
   auto put = [&](const Layer &l, Pose p, bool over) {        // 얼굴과 함께 움직이는 그림
     float c = cosf(p.turn), n = sinf(p.turn);
     p.x = (p.x + c * l.x - n * l.y) * scale; p.y = (p.y + n * l.x + c * l.y) * scale;
     p.sx *= scale; p.sy *= scale;
     stamp(out, l, p, over);
   };
-  put(head, h, false);
+  put(set[HEAD], h, false);
+  if (eye != HEAD) put(set[eye], h, false);
+  if (lip != HEAD) put(set[lip], h, false);
   if (!prop.px) return;
-  auto loose = [&](float dx, float dy, float size, float alpha, float turn = 0, bool mirror = false) {
+  auto loose = [&](float dx, float dy, float size, float alpha, float turn = 0) {
     Pose p;
-    p.x = ((mirror ? -prop.x : prop.x) + dx) * scale; p.y = (prop.y + dy) * scale;
-    p.sx = p.sy = size * scale; p.alpha = alpha * ease(s / .3f); p.turn = turn; p.mirror = mirror;
+    p.x = ((prop.x) + dx) * scale; p.y = (prop.y + dy) * scale;
+    p.sx = p.sy = size * scale; p.alpha = alpha * ease(s / .3f); p.turn = turn;
     stamp(out, prop, p, true);
   };
-  if (m == M_LISTEN) {                                       // 소리 물결이 양쪽에서 귀로 모여든다
-    float k = fmodf(t, 1.1f) / 1.1f, a = sinf(k * 3.1416f);
-    loose(-8 * (1 - k), 0, 1.25f - .35f * k, a);
-    loose(8 * (1 - k), 0, 1.25f - .35f * k, a, 0, true);
+  if (m == M_LISTEN) {                                       // 소리 물결이 귀로 모여든다
+    float k = fmodf(t, 1.1f) / 1.1f;
+    loose(-4 * (1 - k), 0, 1.25f - .35f * k, sinf(k * 3.1416f));
+  } else if (m == M_ACT) {                                   // 톱니가 돈다
+    loose(0, 0, 1, 1, t * 1.6f);
   } else if (m == M_THINK || m == M_SLEEP) {                 // 방울과 Z 가 떠오른다
     float k = fmodf(t, 2.6f) / 2.6f;
     loose(3 * wave(t, 2.6f), 9 - 18 * k, .8f + .25f * k, fminf(1, 3.2f * sinf(k * 3.1416f)));

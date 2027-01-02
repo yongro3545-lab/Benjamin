@@ -5,7 +5,7 @@
 
 enum Mood : uint8_t { M_SLEEP, M_IDLE, M_LISTEN, M_THINK, M_ACT, M_SPEAK, M_ASK, M_DONE, M_ERROR, M_COUNT };
 
-enum FaceStyle : uint8_t { F_PICTURE, F_HELMET };            // 내 그림(없으면 헬멧) 또는 홀로그램 헬멧
+enum FaceStyle : uint8_t { F_PICTURE, F_HELMET };            // 벤자민 루시(그림이 없으면 헬멧) 또는 홀로그램 헬멧
 extern FaceStyle faceStyle;
 
 bool faceBegin();                                            // 메모리가 모자라면 false
