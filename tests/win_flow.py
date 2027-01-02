@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Windows 에서 실제 확인 (직접 실행): python tests/win_flow.py
+"""Windows 에서 실제 확인 (직접 실행): python tests/win_flow.py [open]
 
 키보드와 마우스를 45초 넘게 쉬면 그림판을 열어 다음 일이 창을 기다리는지 보고, 말 한마디로 Claude Code 에 요청을 보내 답까지 받는다."""
 import os, sys, time, importlib.machinery, importlib.util, ctypes, tempfile
@@ -38,6 +38,7 @@ for r in pcdo.windows():
     if r[0] not in before and r[1].lower() == "mspaint": u.PostMessageW(ctypes.c_void_p(r[0]), 0x10, 0, 0)
 pcdo.run = real
 w.scene.set_state("idle", ""); w.popup.past.clear(); run(2, lambda: False)
+if "open" in sys.argv: os._exit(0)      # 창 기다리기만 확인
 # 2. 바탕화면만 보이는 상태에서 말 한마디
 pcdo.press((0x5B, 0x4D)); time.sleep(1)
 w.spoken_command("클로드 코드 프로그램 실행해서, 새 채팅 화면을 열고, 도구를 쓰지 말고 3박 4일 일본 여행지 한 곳과 날짜별 일정을 네 줄로 짜서 알려 줘", None, whole=True)
