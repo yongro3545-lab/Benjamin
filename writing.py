@@ -96,6 +96,7 @@ def box():
     readonly = False
     if p := e.GetCurrentPattern(U.UIA_ValuePatternId):
         readonly = bool(p.QueryInterface(U.IUIAutomationValuePattern).CurrentIsReadOnly)
+    readonly = readonly or "readonly=true" in (e.CurrentAriaProperties or "")      # 브라우저가 알려 주는, 글을 넣을 수 없는 곳
     return e.CurrentControlType, bool(e.CurrentIsPassword), readonly
 
 
