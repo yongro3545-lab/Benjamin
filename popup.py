@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
 """대답을 요점만 정리해 보여 주는 팝업. 자비스 구체가 사라져도 읽을 때까지 남고, 하던 일의 입력 위치를 빼앗지 않는다."""
 import collections
-import math
 import time
 
-from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 import summary
@@ -155,57 +154,3 @@ class Popup(QWidget):
         if e.buttons() & Qt.LeftButton:
             self.drag = "moved"
             self.move(e.globalPosition().toPoint() - self.grab_at)
-
-
-class Pill(QWidget):
-    """받아쓰는 동안 화면 아래에 뜨는 작은 표시. 막대가 목소리에 맞춰 움직인다. 누를 수 없고 입력 위치도 빼앗지 않는다"""
-
-    def __init__(self, level=lambda: 0.0):
-        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.setWindowTitle("자비스 받아쓰기")
-        self.level, self.state, self.text, self.until, self.bars = level, "", "", 0.0, [0.0] * 9
-        self.timer = QTimer(self, timeout=self.beat, interval=50)
-
-    def tell(self, state, text="", seconds=0.0):
-        """state: listen 듣는 중, write 적는 중, done 적음, warn 못 적음. seconds 가 지나면 사라진다"""
-        self.state, self.text, self.until = state, text, time.monotonic() + seconds if seconds else 0.0
-        self.resize(max(132, self.fontMetrics().horizontalAdvance(text) + 76) if text else 132, 40)
-        area = (QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()).availableGeometry()
-        self.move(area.center().x() - self.width() // 2, area.bottom() - 64)
-        self.show()
-        self.timer.start()
-        self.update()
-
-    def close_now(self):
-        self.timer.stop()
-        self.hide()
-        self.state = ""
-
-    def beat(self):
-        now = time.monotonic()
-        if self.until and now >= self.until:
-            self.close_now()
-            return
-        loud = min(1.0, self.level() * 4) if self.state == "listen" else .5 + .5 * math.sin(now * 9) if self.state == "write" else 0.0
-        self.bars = self.bars[1:] + [loud]
-        self.update()
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        ink = QColor({"warn": "#FFBE5A", "done": "#8FE3B0"}.get(self.state, "#7FD6FF"))
-        p.setPen(QPen(ink, 1.2))
-        p.setBrush(QColor(12, 17, 24, 238))
-        p.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 19, 19)
-        p.setPen(Qt.NoPen)
-        p.setBrush(ink)
-        bars = self.bars if not self.text else self.bars[-3:]
-        left = (self.width() - len(bars) * 9) / 2 if not self.text else 20
-        for i, b in enumerate(bars):
-            h = 4 + 20 * b
-            p.drawRoundedRect(QRectF(left + i * 9, 20 - h / 2, 5, h), 2.5, 2.5)
-        if self.text:
-            p.setPen(QColor("#F6F8FB"))
-            p.drawText(self.rect().adjusted(54, 0, -16, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text)

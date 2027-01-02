@@ -400,16 +400,7 @@ class Panel(QWidget):
             self.key.addItem(name, k)
         self.key.setCurrentIndex(max(0, self.key.findData(self.w.s["talk_key"])))
         self.key.activated.connect(self.keep_key)
-        box.addLayout(row(label("지시하는 키: 누르고 있는 동안 한 말을 벤자민이 실행합니다", 13, wrap=False), self.key))
-        self.key2 = QComboBox()
-        for k, (name, _) in holdkey.CHOICES.items():
-            self.key2.addItem(name, k)
-        self.key2.setCurrentIndex(max(0, self.key2.findData(self.w.s["type_key"])))
-        self.key2.activated.connect(lambda: self.keep_key(True))
-        box.addLayout(row(label("받아쓰는 키: 누르고 있는 동안 한 말을 커서 자리에 적습니다", 13, wrap=False), self.key2))
-        self.terms = QLineEdit(", ".join(self.w.s["terms"]), placeholderText="자주 쓰는 이름이나 용어. 쉼표로 나눕니다 (벤자민을 다시 켜면 적용)")
-        self.terms.editingFinished.connect(lambda: self.save(terms=[t.strip()[:30] for t in self.terms.text().split(",") if t.strip()][:40]))
-        box.addLayout(row(label("받아쓸 때 잘 들어야 할 낱말", 13, wrap=False), self.terms, stretch=False))
+        box.addLayout(row(label("누르고 있는 동안만 듣는 키 (이름을 부르지 않아도 됩니다)", 13, wrap=False), self.key))
         box.addStretch(1)
         self.fill()
 
@@ -429,17 +420,10 @@ class Panel(QWidget):
             self.pick.addItem(n, n)
         self.pick.setCurrentIndex(max(0, self.pick.findData(self.w.s["mic"])))
 
-    def keep_key(self, typing=False):
-        """두 키가 같으면 나중에 고른 쪽만 남긴다. 한 키로 지시와 받아쓰기를 함께 하지 않는다"""
-        talk, write = self.key.currentData(), self.key2.currentData()
-        if talk and talk == write:
-            other = self.key if typing else self.key2
-            other.setCurrentIndex(other.findData(""))
-            talk, write = self.key.currentData(), self.key2.currentData()
-        self.save(talk_key=talk, type_key=write)
-        for hold, choice in (("hold", talk), ("hold_type", write)):
-            if getattr(self.w, hold, None):
-                getattr(self.w, hold).choice = choice
+    def keep_key(self):
+        self.save(talk_key=self.key.currentData())
+        if getattr(self.w, "hold", None):
+            self.w.hold.choice = self.w.s["talk_key"]
 
     def keep_pause(self):
         self.save(pause=self.rest.currentData())
