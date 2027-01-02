@@ -192,6 +192,7 @@ def start(ask, folder="", stop=lambda: False, wait=40):
     if not installed():
         raise ValueError("이 PC에 Claude 프로그램이 없습니다. claude.ai/download 에서 설치하고 로그인한 뒤 다시 말씀해 주세요.")
     pcdo.let_go()
+    pcdo.press((0xE8,))                                     # 아무 일도 하지 않는 키. 뒤에 있던 프로그램도 창을 앞으로 가져올 수 있게 된다
     os.startfile(link(ask, folder))
     end, seen = time.monotonic() + wait, 0
     while time.monotonic() < end:
