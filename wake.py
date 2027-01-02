@@ -172,6 +172,8 @@ def done_word(text, before="", is_job=lambda t: False):
     return text, False
 
 
+TYPING_END = re.compile(r"(?:벤자민)?(?:받아쓰기|타이핑|입력)(?:를|을)?(?:끝|그만|종료|멈춰|완료)(?:내|해|내줘|해줘)?|벤자민(?:아)?(?:멈춰|그만|끝)|done|던")      # 이어서 받아쓰기를 마치는 말 (따로 말했을 때만)
+
 STOPS = r"(?:멈춰|멈쳐|멈|그만|스톱|스탑|조용)"
 
 
@@ -298,6 +300,7 @@ class Ear(threading.Thread):
         self.own, self.echoes, self.echo_at = "", collections.deque(maxlen=2 * RATE // 512), 0.0      # 자비스가 지금 읽는 글, 그동안 들어온 소리 2초
         self.pressed = None                            # 키를 누르고 있는 동안의 소리. 누르지 않으면 None
         self.release_at = 0.0
+        self.typing = None                             # 받아쓰기 키로 듣는 중이면 (적을 창,). 이때 한 말은 지시로 보지 않는다
         self.level, self.loudest, self.blocks, self.testing, self.test_heard = 0.0, 0.0, 0, False, []
         self.recent = collections.deque(maxlen=8)      # 최근에 들은 말 (저장하지 않고 끄면 사라진다)
         self.past, self.first = np.zeros(0, np.float32), 0      # 말의 첫소리를 되찾기 위한 직전 소리
@@ -340,8 +343,12 @@ class Ear(threading.Thread):
             self.pressed.append(block)
             if len(self.pressed) % 10 == 0:
                 self.cut_ahead()
-            if self.release_at and now >= self.release_at or len(self.pressed) * 512 > RATE * 180:
+            full = len(self.pressed) * 512 > RATE * 180
+            if self.release_at and now >= self.release_at or full:
+                typing = self.typing if full and not self.release_at else None
                 self.let_go()
+                if typing:                             # 3분이 넘는 받아쓰기는 거기까지 적고 이어서 듣는다
+                    self.hold_down(typing)
             return
         if now < self.mute_until:                      # 자비스가 말하는 동안에는 자기 목소리를 듣지 않는다
             self.finish()
@@ -369,7 +376,7 @@ class Ear(threading.Thread):
             if self.parts and not text:
                 continue
             if self.dictate:
-                if re.fullmatch(r"(벤자민)?받아쓰기(를)?(끝|그만|종료|멈춰|완료)(내|해|내줘|해줘)?|done|던", plain_text(text)):
+                if TYPING_END.fullmatch(plain_text(text)):
                     self.emit("dictate_end", "", None)
                 elif text:
                     self.emit("dictate", text, self.save(seg))
@@ -425,10 +432,11 @@ class Ear(threading.Thread):
                 self.emit("command", text, self.save(seg))
         self.wait_end(now)
 
-    def hold_down(self):
+    def hold_down(self, typing=None):
         """키를 눌렀다. 누르기 직전 0.4초부터 담아 첫소리가 잘리지 않게 한다"""
         before = self.past[-int(RATE * .4):] if time.monotonic() >= self.mute_until else np.zeros(0, np.float32)
         self.parts, self.words, self.kind, self.release_at = [], [], "", 0.0
+        self.typing = typing
         self.pressed, self.early, self.cut, self.over = [before], [], 0, False
 
     def hold_up(self, keep=True):
@@ -438,7 +446,7 @@ class Ear(threading.Thread):
         if keep:
             self.release_at = time.monotonic() + .2
         else:
-            self.pressed, self.release_at = None, 0.0
+            self.pressed, self.release_at, self.typing = None, 0.0, None
 
     def sharp(self):
         """쓸 수 있는 정밀 귀"""
@@ -456,19 +464,21 @@ class Ear(threading.Thread):
     def let_go(self):
         rest = np.concatenate(self.pressed[self.cut:]) if self.pressed[self.cut:] else np.zeros(0, np.float32)
         x, self.pressed, self.release_at = np.concatenate(self.pressed), None, 0.0
+        typing, self.typing = self.typing, None
         self.vad.reset()
         self.past, self.first, self.hearing, self.hold, self.listen_until = np.zeros(0, np.float32), 0, False, False, 0.0
         peak = float(np.abs(x).max()) if len(x) else 0
         if len(x) < RATE * .5 or peak < .004:
-            self.emit("held", "", None)
+            self.emit(*(("typed", "", None, *typing) if typing else ("held", "", None)))
             return
         x = x * min(20.0, .3 / peak)
         text = " ".join(t for t in (self.text(p) for p in pieces(x)) if t)
-        if text and self.sharp() and not self.is_job(text):
+        if text and self.sharp() and (typing or not self.is_job(text)):
             more = [self.precise.ahead(p) for p in pieces(rest)] if len(rest) > RATE * .3 else []
             self.precise.plan = len(x), self.early + more
         self.early = []
-        self.emit("held", text, self.save(x) if text else None)
+        wav = self.save(x) if text else None
+        self.emit(*(("typed", text, wav, *typing) if typing else ("held", text, wav)))
 
     def overhear(self, block, now):
         """자비스가 말하는 동안에는 "벤자민, 멈춰"만 알아듣는다. 들은 글은 남기지 않는다"""
@@ -614,6 +624,7 @@ class Ear(threading.Thread):
 
     def recover(self, e):
         short, held = isinstance(e, MemoryError) or "alloc" in str(e).lower(), self.pressed is not None
+        typing, self.typing = self.typing, None
         self.broken += 1
         if self.broken <= 5 or self.broken % 100 == 0:
             guard.note("듣다가 오류, 다시 듣기", "".join(traceback.format_exception(type(e), e, e.__traceback__)))
@@ -626,7 +637,7 @@ class Ear(threading.Thread):
                 self.precise.lock.release()
         self.emit("ear", "PC의 메모리가 모자라 잠시 듣지 못했습니다. 쓰지 않는 프로그램을 닫아 주세요" if short else "듣는 중에 오류가 나서 다시 듣고 있습니다", None)
         if held:
-            self.emit("held", "", None)
+            self.emit(*(("typed", "", None, *typing) if typing else ("held", "", None)))
 
     def wanted(self):
         return not self.on_demand or self.testing or self.pressed is not None or time.monotonic() < self.listen_until
