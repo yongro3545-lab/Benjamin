@@ -212,11 +212,12 @@ def press(keys):
     return send([(k, 0, False) for k in keys] + [(k, 0, True) for k in reversed(keys)])
 
 
-def write(text):
+def write(text, still=lambda: True):
+    """글자를 넣는다. still: 아직 그 창인지. 아니면 거기서 멈춘다"""
     raw = text.encode("utf-16-le")
     units = [int.from_bytes(raw[i:i + 2], "little") for i in range(0, len(raw), 2)]
     for i in range(0, len(units), 40):
-        if not send([(0, c, up) for c in units[i:i + 40] for up in (False, True)]):
+        if not still() or not send([(0, c, up) for c in units[i:i + 40] for up in (False, True)]):
             return False
         time.sleep(.01)
     return True
@@ -266,6 +267,10 @@ def run(d):
     else:
         if not front(h):
             raise ValueError(f"{name} 창을 앞으로 가져오지 못했습니다. 한 번 눌러 주세요.")
+        if d.kind == "type":
+            import writing
+            if why := writing.check():
+                raise ValueError(f"{why}. 글 칸을 한 번 누른 뒤 다시 말씀해 주세요.")
         if d.kind in ("max", "restore"):
             u.ShowWindow(h, 3 if d.kind == "max" else 9)
         elif d.kind in ("left", "right"):
