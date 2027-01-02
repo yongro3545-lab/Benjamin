@@ -123,7 +123,7 @@ def wait_answer(request, since, tell, stop=lambda: False, limit=1800, nap=2.0, r
         for p in [mine] if mine else root.glob("*/*.jsonl"):
             try:
                 st = p.stat()
-                if st.st_mtime < since - 2 or p == mine and st.st_size == size:
+                if st.st_mtime < since - 2 or getattr(st, "st_birthtime", since) < since - 5 or p == mine and st.st_size == size:      # 새 채팅이므로 기록도 새로 생긴다. 큰 옛 기록은 읽지 않는다
                     continue
                 with open(p, encoding="utf-8", errors="replace") as f:
                     found, done, answer, asking = progress(f, request)

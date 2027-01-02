@@ -149,7 +149,7 @@ def parse(text):
 # ── 실행 ──
 def windows():
     """자비스 창을 뺀 창, 앞에 있는 순서대로"""
-    return [x for x in pcinfo.handles() if not x[2].startswith(("자비스", "마이크 · "))]
+    return [x for x in pcinfo.handles() if not (x[2].startswith(("자비스", "마이크 · ")) and x[1].lower().startswith("python"))]      # "자비스"라는 이름의 Claude 프로젝트 창은 뺀 것이 아니다
 
 
 def pick(name, rows):
