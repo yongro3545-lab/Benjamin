@@ -68,7 +68,7 @@ try:
         time.sleep(.8); k.running = False
         print("hold", got, "창 그대로", writing.front() == h)
     if edge:
-        procs.append(subprocess.Popen([edge, f"--app={page.as_uri()}", f"--user-data-dir={tmp/'p'}", "--no-first-run", "--window-size=500,400"]))
+        procs.append(subprocess.Popen([edge, f"--app={page.as_uri()}", f"--user-data-dir={tmp/'p'}", "--no-first-run", "--inprivate", "--disable-sync", "--no-default-browser-check", "--window-size=500,400"]))
         walk("BENJ-TEST", ["input", "textarea", "editable-role", "editable", "password", "readonly", "button", "link"], True)
         print("desktop", end=" ")
 finally:
