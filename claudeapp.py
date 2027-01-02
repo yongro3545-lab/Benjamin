@@ -126,7 +126,7 @@ def records():
 def wait_answer(request, since, tell, stop=lambda: False, limit=1800, nap=2.0, root=None):
     """답이 끝날 때까지 기록을 본다. tell(종류, 글): "answer" 답, "look" 화면을 봐야 함. since: 보낸 시각"""
     root, mine, size, moved, warned = root or records(), None, -1, time.monotonic(), False
-    end, quick = time.monotonic() + limit, time.monotonic() + min(limit, 60)
+    end, quick = time.monotonic() + limit, time.monotonic() + 60
     while time.monotonic() < end and not stop():
         for p in [mine] if mine else root.glob("*/*.jsonl"):
             try:
