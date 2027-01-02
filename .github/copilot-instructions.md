@@ -10,7 +10,7 @@ Windows에서 돌아가는 개인 음성 비서다. 사용자는 한국어로 �
 - `claudeapp.py` Claude 프로그램을 `claude://` 주소로 열어 새 채팅에 요청을 보내고, `~/.claude/projects`의 대화 기록에서 답이 끝났는지 보기
 - `popup.py` 답변 팝업, `summary.py` 답을 요점으로 줄이기, `doctor.py`·`check.bat` 자가 진단, `guard.py` 갑자기 꺼지면 다시 켜기
 - `pcinfo.py` 일정·메일·프로그램·하루 정리, `screen.py` 화면 글 읽기, `digest.py` 기한·요청 뽑기, `agenda.py` 일정과 알림, `extra.py` 할 일·문서·폴더 정리·주간 정리·계산, `weather.py` 날씨(Open-Meteo, 늘 볼 지역은 `settings.json`의 `city`)
-- `board.py` 책상 위 보드와 USB 직렬로 잇기, `board/` 보드 펌웨어(PlatformIO, 고치면 `FW_VERSION`과 `benjamin-board.bin`도 바꾼다). 보드에서는 정해진 단추만 받고, 승인은 요청 번호가 맞을 때만 통한다. 네트워크로 잇지 않는다
+- `board.py` 책상 위 보드와 USB 직렬로 잇기, `board/` 보드 펌웨어(PlatformIO, 고치면 `FW_VERSION`과 `benjamin-board.bin`도 바꾼다). 얼굴은 직접 디자인한 벤자민 루시(`board/lucy` 그림을 `board/facepack.py`로 묶은 `board/lucy.bin`)이며, 남의 캐릭터 그림은 넣지 않는다. 보드에서는 정해진 단추만 받고, 승인은 요청 번호가 맞을 때만 통한다. 네트워크로 잇지 않는다
 - `builtin.json` 기본 업무, `tools.json` 사용자가 추가한 업무, `setup.pyw` 설치와 업데이트, `company.bat`·`home.bat` 한 번에 업데이트하고 AI 연결하기(ASCII, CRLF로 쓴다)
 
 ## 업무 추가하기

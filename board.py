@@ -120,7 +120,9 @@ class Link(threading.Thread):
     def run(self):
         while self.running:
             try:
-                for name in self.find():
+                names = self.find()
+                self.avoid = {n: t for n, t in self.avoid.items() if n in names}      # 뺐다 다시 꽂으면 바로 다시 본다
+                for name in names:
                     if self.running and self.clock() >= self.avoid.get(name, 0):
                         self.talk(name)
             except Exception as e:                         # 뽑혔거나, 다른 프로그램이 쓰고 있거나, 정책이 막았다

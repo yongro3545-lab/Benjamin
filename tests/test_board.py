@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """책상 위 보드 연결. 실제 포트는 열지 않는다"""
+import importlib.util
 import json
+import struct
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -85,6 +88,15 @@ class Test(unittest.TestCase):
         self.assertGreater(k.avoid["COM9"], self.now)
         self.assertEqual(len(self.opened), 1)
 
+    def test_replug_is_tried_at_once(self):
+        p = Fake(HELLO)
+        k, names = self.link(Fake(), p), iter([["COM9"], [], ["COM9"]])
+        p.on_end = k.stop
+        k.find = lambda: next(names)
+        k.run()
+        self.assertEqual(len(self.opened), 2)
+        self.assertLess(self.opened[1] - self.opened[0], 30)
+
     def test_press_before_hello_is_ignored(self):
         p = Fake(b'{"t":"press","action":"yes","id":"77"}\n')
         self.link(p).run()
@@ -113,6 +125,53 @@ class Test(unittest.TestCase):
             self.assertEqual(board.ports(), [])
         with mock.patch.object(board, "WINDOWS", False):
             self.assertEqual(board.ports(), [])
+
+
+class FacePackTests(unittest.TestCase):
+    """얼굴 그림을 묶는 board/facepack.py"""
+
+    def setUp(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow 가 없습니다")
+        spec = importlib.util.spec_from_file_location("facepack", ROOT / "board" / "facepack.py")
+        self.tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.tool)
+        self.image, self.dir = Image, tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def draw(self, name, box, size=(280, 280)):
+        im = self.image.new("RGB", size)
+        im.paste((255, 0, 0), box)
+        im.save(Path(self.dir.name) / f"{name}.png")
+
+    def test_pack_layout(self):
+        for m in self.tool.MOODS:
+            self.draw(m, (100, 120, 180, 160))
+        self.draw("ask_prop", (200, 10, 220, 30))
+        both = self.image.open(Path(self.dir.name) / "idle.png")
+        both.paste((0, 255, 0), (120, 130, 140, 140))
+        both.save(Path(self.dir.name) / "idle_shut.png")
+        pack = self.tool.build(self.dir.name)
+        magic, size, total, count, _ = struct.unpack_from("<4sIIHH", pack)
+        self.assertEqual((magic, size, count), (b"BFP1", len(pack), 11))
+        self.assertEqual(total, self.tool.checksum(pack[12:]))
+        rows = [struct.unpack_from("<BBhhhhHI", pack, 16 + 16 * i) for i in range(count)]
+        self.assertEqual(rows[0][:6], (0, 0, -42, -22, 84, 44))
+        self.assertIn((6, 5), [r[:2] for r in rows])
+        self.assertIn((1, 2, -22, -12, 24, 14), [r[:6] for r in rows])     # 눈은 달라진 곳만 담는다
+        for r in rows:
+            self.assertLessEqual(r[7] + r[4] * r[5] * 2, len(pack))
+        self.assertEqual(struct.unpack_from("<H", pack, rows[0][7] + (84 * 2 + 2) * 2)[0], 0xF800)
+
+    def test_missing_or_wrong_size(self):
+        with self.assertRaises(SystemExit):
+            self.tool.build(self.dir.name)
+        for m in self.tool.MOODS:
+            self.draw(m, (1, 1, 50, 50), (100, 100))
+        with self.assertRaises(SystemExit):
+            self.tool.build(self.dir.name)
 
 
 if __name__ == "__main__":

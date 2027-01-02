@@ -3,8 +3,10 @@
 //   보드 → PC  {"t":"hello","device":"benjamin-board",..}   {"t":"pong"}   {"t":"press","action":..,"id":..}
 // 소리, 비밀번호, 인터넷은 다루지 않는다. 승인은 화면에 보이는 그 요청의 번호를 함께 보내야만 통한다.
 #include <ArduinoJson.h>
+#include <Preferences.h>
 #include <Wire.h>
 #include "app.h"
+#include "face.h"
 
 static const uint32_t LOST_AFTER = 9000;
 static char line[2048];
@@ -75,7 +77,11 @@ static void onLine() {
   } else if (!strcmp(t, "ping")) {
     uiClock(d["clock"] | "", d["date"] | "");
     JsonDocument r;
+    int ms;
     r["t"] = "pong";
+    r["fps"] = uiSpeed(&ms);
+    r["ms"] = ms;
+    r["fast"] = faceFast;
     sendLine(r);
   }
 }
@@ -103,6 +109,7 @@ static void hello() {
   d["fw"] = FW_VERSION;
   d["rev"] = lcdCs == 9 ? "V1" : "V1.1";
   d["levels"] = levels;
+  d["reset"] = (int)esp_reset_reason();      // 지난번에 왜 꺼졌는가 (1 전원, 4 오류, 6·7 멈춤)
   sendLine(d);
 }
 
@@ -116,6 +123,19 @@ static void bootButton(uint32_t now) {
   }
 }
 
+void saveStyle(int style) {
+  Preferences p;
+  p.begin("board");
+  p.putUChar("face", style);
+  p.end();
+}
+
+static void loadStyle() {
+  Preferences p;
+  if (p.begin("board", true)) faceStyle = p.getUChar("face", F_PICTURE) == F_HELMET ? F_HELMET : F_PICTURE;
+  p.end();
+}
+
 void setup() {
   Serial.setRxBufferSize(4096);
   Serial.begin(115200);
@@ -124,7 +144,9 @@ void setup() {
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
   delay(20);
   lcdCs = findLcdCs();
+  loadStyle();
   uiBegin(lcdCs);
+  enableLoopWDT();             // 화면이 멎으면 스스로 다시 켠다
 }
 
 void loop() {

@@ -72,13 +72,13 @@ start.bat
 
 ## 책상 위 보드
 
-작은 터치 보드(Waveshare ESP32-S3-Touch-AMOLED-1.64)를 USB로 꽂으면 저절로 이어집니다. 벤자민의 표정과 상태, 답의 요점, 시계가 보이고 다음을 할 수 있습니다.
+작은 터치 보드(Waveshare ESP32-S3-Touch-AMOLED-1.64)를 USB로 꽂으면 저절로 이어집니다. 3D로 그린 벤자민 루시(Benjamin Lucy)의 얼굴, 답의 요점, 시계가 보입니다. 지금 무엇을 하는지는 글자 대신 몸짓으로 알립니다: 듣는 중에는 귀로 소리 물결이 모이고, 생각 중에는 방울이 떠오르고, 일하는 중에는 톱니가 돌고, 말할 때는 입이 움직입니다. 승인을 기다리면 물음표, 마치면 웃는 눈과 별과 윙크, 오류는 눈물과 느낌표입니다. 얼굴을 길게 누르면 홀로그램 헬멧으로 바뀝니다. 다음을 할 수 있습니다.
 
 - **얼굴을 누르기**(또는 BOOT 단추): 이름을 부르지 않아도 듣기 시작합니다.
 - **승인 / 취소:** 보드에 보이는 그 요청에만 통합니다. 글이 길면 잘려 보이니 전체 내용은 PC 화면에서 확인하세요.
-- **멈추기:** 생각하거나 말하는 중에 누릅니다.
+- **■ (멈추기):** 생각하거나 말하는 중에 누릅니다.
 
-1분 동안 쓰지 않으면 어두워지고 15분 뒤 꺼집니다. 어두울 때 처음 누르는 것은 화면을 깨우기만 합니다. 보드에는 마이크와 스피커가 없어 듣기와 말하기는 PC가 합니다.
+1분 동안 쓰지 않으면 어두워지고, 2분 뒤 졸고, 15분 뒤 꺼집니다. 어두울 때 처음 누르는 것은 화면을 깨우기만 합니다. 보드에는 마이크와 스피커가 없어 듣기와 말하기는 PC가 합니다.
 
 보드가 없거나 회사 정책이 USB를 막은 PC에서는 아무 영향이 없습니다. 막힌 PC에서는 쓰지 마세요. 대시보드 → 마이크 · 내 목소리에서 끌 수 있습니다(`settings.json`의 `board`).
 
@@ -86,7 +86,20 @@ start.bat
 
 ```
 python -m esptool --port COM3 read-flash 0 0x1000000 factory-backup.bin
-python -m esptool --port COM3 write-flash 0 board/benjamin-board.bin
+python -m esptool --port COM3 write-flash 0 board/benjamin-board.bin 0xC90000 board/lucy.bin
+```
+
+루시의 그림은 `board/lucy`에 있고 직접 디자인해 Blender로 그렸습니다. 그림을 고치면 이렇게 얼굴만 다시 올립니다.
+
+```
+python board/facepack.py board/lucy board/lucy.bin
+python -m esptool --port COM3 write-flash 0xC90000 board/lucy.bin
+```
+
+내가 가진 그림이나 GIF를 손대지 않고 그대로 띄울 수도 있습니다. 폴더에 `idle.png`, `listen.gif`처럼 상태 이름으로 넣고 `--as-is`를 붙여 묶습니다. 상태는 그림 바깥 테두리 빛으로 보입니다. 이런 개인 그림은 저장소에 올리지 않습니다.
+
+```
+python board/facepack.py --as-is <그림 폴더> my.bin
 ```
 
 펌웨어 소스는 `board` 폴더에 있고 `pio run`으로 만듭니다. 글꼴은 Noto Sans CJK KR(SIL Open Font License 1.1)에서 변환했습니다.
