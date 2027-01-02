@@ -37,7 +37,7 @@ DEFAULTS = {
     "terms": [], "readings": {},
     "speak": True, "opacity": 0.9, "size": 720,
     "camera_allowed": True, "camera_index": 0, "file_folder": "",
-    "wake": True, "wake_words": ["벤자민"], "wake_heard": [], "mic": "", "voice": "M2", "hide_after": 12, "popup_sec": 60, "greet": False, "pause": 1.5, "place": [], "talk_key": "ctrl+alt", "type_key": "alt+win",
+    "wake": True, "wake_words": ["벤자민"], "wake_heard": [], "mic": "", "voice": "M2", "hide_after": 12, "popup_sec": 60, "greet": False, "pause": 1.5, "place": [], "talk_key": "ctrl+alt",
     "agent": "", "projects_root": "", "agent_timeout": 600, "share_auto": True,
     "sites": {"EP": "", "메일함": ""}, "site_titles": {}, "brief_at": "", "auto_update": False, "ai_reads_pc": False,
     "precise": True, "follow": True, "keep_sounds": False, "watch_mail": "", "watch_folder": "", "city": "", "board": True,
@@ -70,7 +70,7 @@ def save_settings(s):
     path = BASE / "settings.json"
     if path.exists():
         old = json.loads(path.read_text(encoding="utf-8-sig"))
-        old.update({k: s[k] for k in ("wake", "voice", "agent", "mic", "wake_heard", "sites", "brief_at", "auto_update", "ai_reads_pc", "precise", "follow", "keep_sounds", "watch_mail", "watch_folder", "routines", "popup_sec", "city", "greet", "pause", "place", "size", "talk_key", "type_key", "terms", "site_titles", "board")})
+        old.update({k: s[k] for k in ("wake", "voice", "agent", "mic", "wake_heard", "sites", "brief_at", "auto_update", "ai_reads_pc", "precise", "follow", "keep_sounds", "watch_mail", "watch_folder", "routines", "popup_sec", "city", "greet", "pause", "place", "size", "talk_key", "site_titles", "board")})
         path.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
