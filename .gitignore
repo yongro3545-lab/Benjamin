@@ -18,3 +18,7 @@ training/
 jarvis_crash.log
 
 board/.pio/
+
+# 내 그림 얼굴은 공개하지 않는다
+board/faces/
+faces.bin

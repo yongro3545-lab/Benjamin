@@ -109,6 +109,7 @@ static void hello() {
   d["fw"] = FW_VERSION;
   d["rev"] = lcdCs == 9 ? "V1" : "V1.1";
   d["levels"] = levels;
+  d["reset"] = (int)esp_reset_reason();      // 지난번에 왜 꺼졌는가 (1 전원, 4 오류, 6·7 멈춤)
   sendLine(d);
 }
 
@@ -131,7 +132,7 @@ void saveStyle(int style) {
 
 static void loadStyle() {
   Preferences p;
-  if (p.begin("board", true)) faceStyle = p.getUChar("face", F_KID) == F_HELMET ? F_HELMET : F_KID;
+  if (p.begin("board", true)) faceStyle = p.getUChar("face", F_PICTURE) == F_HELMET ? F_HELMET : F_PICTURE;
   p.end();
 }
 
@@ -145,6 +146,7 @@ void setup() {
   lcdCs = findLcdCs();
   loadStyle();
   uiBegin(lcdCs);
+  enableLoopWDT();             // 화면이 멎으면 스스로 다시 켠다
 }
 
 void loop() {

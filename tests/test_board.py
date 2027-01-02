@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """책상 위 보드 연결. 실제 포트는 열지 않는다"""
+import importlib.util
 import json
+import struct
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -122,6 +125,49 @@ class Test(unittest.TestCase):
             self.assertEqual(board.ports(), [])
         with mock.patch.object(board, "WINDOWS", False):
             self.assertEqual(board.ports(), [])
+
+
+class FacePackTests(unittest.TestCase):
+    """내 그림을 묶는 board/facepack.py"""
+
+    def setUp(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow 가 없습니다")
+        spec = importlib.util.spec_from_file_location("facepack", ROOT / "board" / "facepack.py")
+        self.tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.tool)
+        self.image, self.dir = Image, tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def draw(self, name, box, size=(280, 280)):
+        im = self.image.new("RGB", size)
+        im.paste((255, 0, 0), box)
+        im.save(Path(self.dir.name) / f"{name}.png")
+
+    def test_pack_layout(self):
+        for m in self.tool.MOODS:
+            self.draw(m, (100, 120, 180, 160))
+        self.draw("ask_prop", (200, 10, 220, 30))
+        pack = self.tool.build(self.dir.name)
+        magic, size, total, count, _ = struct.unpack_from("<4sIIHH", pack)
+        self.assertEqual((magic, size, count), (b"BFP1", len(pack), 10))
+        self.assertEqual(total, self.tool.checksum(pack[12:]))
+        rows = [struct.unpack_from("<BBhhhhHI", pack, 16 + 16 * i) for i in range(count)]
+        self.assertEqual(rows[0][:6], (0, 0, -41, -21, 82, 42))
+        self.assertIn((6, 2), [r[:2] for r in rows])
+        for r in rows:
+            self.assertLessEqual(r[7] + r[4] * r[5] * 2, len(pack))
+        self.assertEqual(struct.unpack_from("<H", pack, rows[0][7] + (82 + 1) * 2)[0], 0xF800)
+
+    def test_missing_or_wrong_size(self):
+        with self.assertRaises(SystemExit):
+            self.tool.build(self.dir.name)
+        for m in self.tool.MOODS:
+            self.draw(m, (1, 1, 50, 50), (100, 100))
+        with self.assertRaises(SystemExit):
+            self.tool.build(self.dir.name)
 
 
 if __name__ == "__main__":
