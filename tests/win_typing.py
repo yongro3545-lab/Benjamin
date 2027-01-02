@@ -34,9 +34,20 @@ def value():
         return p.QueryInterface(U.IUIAutomationValuePattern).CurrentValue if p else None
     except Exception as x: return repr(x)[:60]
 SAY = "한글과 English 123, 됐어요?"
+def bring(h):
+    """뒤에서 켠 프로그램은 창을 앞으로 못 가져온다. 아무 일도 하지 않는 키를 한 번 보내 그 제한을 푼다"""
+    for _ in range(4):
+        u.keybd_event(0xE8, 0, 0, 0); u.keybd_event(0xE8, 0, 2, 0); time.sleep(.1)
+        if pcdo.front(h): return True
+        u.ShowWindow(ctypes.c_void_p(h), 6); u.ShowWindow(ctypes.c_void_p(h), 9); time.sleep(.3)
+        if writing.front() == h: return True
+    return False
 def walk(title, names, first_tab):
     h = find(title)
-    if not h or not pcdo.front(h): print(title, "앞으로 못 가져옴", h); return
+    if not h or not bring(h):
+        name = ctypes.create_unicode_buffer(100)
+        u.GetClassNameW(ctypes.c_void_p(writing.front()), name, 100)
+        print(title, "앞으로 못 가져옴", h, "지금 앞:", name.value); return
     time.sleep(1)
     for i, n in enumerate(names):
         if i or first_tab: pcdo.press((9,)); time.sleep(.35)
@@ -50,7 +61,7 @@ try:
     procs.append(subprocess.Popen(["powershell", "-NoProfile", "-STA", "-Command", ps], creationflags=0x08000000))
     h = walk("BENJ-FORM", ["TextBox", "RichTextBox", "Secret", "ReadOnly", "Button"], False)
     if h:
-        got = []; k = holdkey.HoldKey(got.append, "alt+win"); k.start(); pcdo.front(h)
+        got = []; k = holdkey.HoldKey(got.append, "alt+win"); k.start(); bring(h)
         for vk in (0x5B, 0x12): u.keybd_event(vk, 0, 0, 0)
         time.sleep(.7)
         for vk in (0x12, 0x5B): u.keybd_event(vk, 0, 2, 0)
